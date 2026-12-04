@@ -914,6 +914,7 @@ class DumpMemoryStreamSession:
         validate_sampling_protocol(protocol)
         self.protocol = protocol
         self._legacy = None
+        self._jlink = None
         validate_dump_regions(self.region_pairs)
         if type(fastest) is not bool or (fastest and period != 0):
             raise ValueError('Fastest sampling requires fastest=True and period=0')
@@ -922,6 +923,13 @@ class DumpMemoryStreamSession:
             if fastest:
                 raise ValueError('DMPM has no acknowledged fastest mode; use a positive period')
             self._legacy = LegacyDumpSession(bridge, self.region_pairs, self.period)
+        if getattr(bridge, 'transport_kind', '') == 'jlink' and self._legacy is None:
+            from mklink.jlink.watch import JLinkWatchSession
+            self._jlink = JLinkWatchSession(
+                bridge, self.region_pairs, self.period,
+                write_ranges=self.write_ranges, fastest=fastest,
+                wait_after_sample=wait_after_sample,
+            )
         # Capacity validation is repeated at start before any connection I/O.
         self.started = False
         self._mux_watch = None
@@ -929,6 +937,10 @@ class DumpMemoryStreamSession:
 
     def start(self):
         if self.started:
+            return
+        if self._jlink is not None:
+            self._jlink.start()
+            self.started = True
             return
         if self._legacy is not None:
             try:
@@ -954,6 +966,8 @@ class DumpMemoryStreamSession:
     @property
     def timing(self):
         """Accepted wire timing, not a measured sampling-rate guarantee."""
+        if self._jlink is not None:
+            return dict(self._jlink.timing) if self._jlink.timing else None
         if self._legacy is not None:
             return self._legacy.timing
         value = self._mux_watch.timing if self._mux_watch is not None else None
@@ -962,6 +976,9 @@ class DumpMemoryStreamSession:
     def request_write(self, address, data, future):
         if not self.started:
             raise RuntimeError('Sampling stream is not started')
+        if self._jlink is not None:
+            self._jlink.request_write(address, data, future)
+            return
         if self._legacy is not None:
             raise RuntimeError('Live variable writes require MUX; DMPM compatibility capture is read-only')
         if len(data) not in (1, 2, 4, 8) or not any(
@@ -973,6 +990,8 @@ class DumpMemoryStreamSession:
     def read_frames(self, max_bytes=None):
         if not self.started:
             raise RuntimeError('dump-memory stream is not started')
+        if self._jlink is not None:
+            return self._jlink.read_frames()
         if self._legacy is not None:
             return self._legacy.read_frames(max_bytes)
         return self._mux_watch.read_frames(packed=self.packed_frames)
@@ -981,12 +1000,17 @@ class DumpMemoryStreamSession:
         if not self.started:
             return
         try:
-            (self._legacy if self._legacy is not None else self._mux_watch).stop()
+            if self._jlink is not None:
+                self._jlink.stop()
+            else:
+                (self._legacy if self._legacy is not None else self._mux_watch).stop()
         finally:
             self.started = False
 
     @property
     def stats(self):
+        if self._jlink is not None:
+            return self._jlink.stats
         if self._legacy is not None:
             return self._legacy.stats
         watch = self._mux_watch

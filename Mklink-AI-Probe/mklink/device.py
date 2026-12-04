@@ -33,6 +33,7 @@ from mklink._types import DeviceState, DEFAULT_BAUDRATE
 from mklink.profiles import MuxAttachProfile, resolve_attach_profile
 from mklink.transport_factory import file_transfer_hook
 from mklink.sleep_debug import memory_transport, preserve_access_clock, selected_clock, set_mode
+from mklink.jlink.bridge import is_jlink_port
 
 
 @dataclass
@@ -389,6 +390,10 @@ class Device:
 
         config = load_config(self._project_root) or {}
         self._hardware_target = None
+        if is_jlink_port(self._port) or is_jlink_port(self._preferred_port):
+            self._attach_profile = None
+            self._connect_jlink(self._port or self._preferred_port, config)
+            return
         self._attach_profile = resolve_attach_profile(self._mcu_hint)
         # COM numbers saved in a project are neither an identity nor permission
         # to switch probes. Shared callers already supply the selected port.
@@ -521,6 +526,108 @@ class Device:
             except Exception:
                 self.close()
                 raise
+
+    def _jlink_part_number(self, config: dict) -> str | None:
+        """Resolve the target part used to pick a J-Link device/flash loader."""
+        from mklink.project_config import load_project_info
+        from mklink.profiles import load_mcu_profiles
+
+        try:
+            project = load_project_info(self._project_root) or {}
+        except Exception:
+            project = {}
+        try:
+            arm_profiles = load_mcu_profiles()
+        except Exception:
+            arm_profiles = {}
+        candidates = (
+            os.environ.get("MKLINK_JLINK_PART"),
+            config.get("target_part"),
+            config.get("mcu_key"),
+            project.get("target_part") if isinstance(project, dict) else None,
+            project.get("device") if isinstance(project, dict) else None,
+            project.get("mcu") if isinstance(project, dict) else None,
+            self._mcu_hint,
+        )
+        for value in candidates:
+            text = str(value or "").strip()
+            # ARM profile keys describe a family, not a J-Link device name;
+            # using them would ask the J-Link DLL for a nonexistent chip.
+            if text and text.casefold() not in arm_profiles:
+                return text
+        return None
+
+    def _connect_jlink(self, candidate: str, config: dict) -> None:
+        """Connect one SEGGER J-Link without any MKLink probe assumptions."""
+        from mklink.hpm_config import is_hpm_target
+        from mklink.jlink.bridge import JLinkBridge
+        from mklink.jlink.flash import JLinkFlash
+        from mklink.capture_clock import requested_clock
+        from mklink.profiles import load_mcu_profiles
+
+        part = self._jlink_part_number(config)
+        try:
+            arm_profile_hint = str(self._mcu_hint or "").strip().casefold() in load_mcu_profiles()
+        except Exception:
+            arm_profile_hint = False
+        requested_interface = str(
+            config.get("jlink_interface")
+            or os.environ.get("MKLINK_JLINK_INTERFACE")
+            or ""
+        ).strip().upper()
+        configured_interface = str(config.get("clock_interface") or "").strip().upper()
+        if part and is_hpm_target(part):
+            interface = "JTAG"
+        elif requested_interface in ("SWD", "JTAG"):
+            interface = requested_interface
+        elif configured_interface in ("SWD", "JTAG"):
+            interface = configured_interface
+        elif part or arm_profile_hint:
+            interface = "SWD"
+        else:
+            interface = "JTAG"
+
+        speed_hz = 10_000_000
+        try:
+            requested = requested_clock(config, interface)
+            if requested:
+                speed_hz = int(requested)
+        except Exception:
+            pass
+        override = os.environ.get("MKLINK_JLINK_SPEED_HZ", "").strip()
+        if override:
+            try:
+                speed_hz = int(override, 0)
+            except ValueError:
+                pass
+
+        bridge = JLinkBridge(
+            candidate,
+            part_number=part,
+            interface=interface,
+            speed_khz=max(1, speed_hz // 1000),
+        )
+        try:
+            bridge.connect()
+        except Exception as error:
+            self._connected = False
+            raise DeviceNotConnectedError(
+                f"J-Link 连接失败（{candidate}，{interface}，{speed_hz // 1_000_000} MHz）：{error}"
+            ) from error
+        self._bridge = bridge
+        self._flash = JLinkFlash(bridge)
+        self._port = candidate
+        self._connected = True
+        self._hardware_target = None
+        self._attach_profile = None
+        bridge._ctx.current_mcu = part or ("RISC-V" if interface == "JTAG" else "")
+        self.clock_warning = None
+        if self._axf:
+            try:
+                self._load_dwarf_info()
+            except Exception as error:
+                self.close()
+                raise DeviceNotConnectedError(f"加载符号文件失败: {error}") from error
 
     def _deploy_flash_algorithm(self, algorithm):
         provider = file_transfer_hook(self._bridge, 'upload_algorithm')
@@ -707,6 +814,8 @@ class Device:
     @property
     def probe_product(self) -> str:
         """Product identity negotiated at connect; status polling performs no I/O."""
+        if getattr(self._bridge, "transport_kind", "") == "jlink":
+            return "J-Link"
         capabilities = getattr(self._bridge, '_firmware_capabilities', None)
         if (self.connected and isinstance(capabilities, (set, frozenset))
                 and 'PROBE_PRODUCT=HPMLINK' in capabilities):
@@ -1170,7 +1279,8 @@ class Device:
             if not resolved_board:
                 resolved_board = default_hpm_board(resolved_target) or ""
             resolved_flash_cfg = hpm_flash_cfg or project_info.get("hpm_flash_cfg")
-            if not resolved_board and not resolved_flash_cfg:
+            jlink_mode = getattr(self._bridge, "transport_kind", "") == "jlink"
+            if not resolved_board and not resolved_flash_cfg and not jlink_mode:
                 raise DeviceError("HPM target requires a board or flash configuration")
             burn = self._flash.burn_hpm_hex if ext == ".hex" else self._flash.burn_hpm_bin
             address_options = {} if ext == ".hex" else {"addr": _fmt_hex(address)}
@@ -1184,14 +1294,39 @@ class Device:
             if not result.get("success"):
                 raise DeviceError(f"Flash failed: {result}")
             result = dict(result)
-            result["algorithm_source"] = "hpm-rom-api"
+            result["algorithm_source"] = "jlink-flash" if jlink_mode else "hpm-rom-api"
             # The HPM ROM programming routine finishes with the target-specific
             # RISC-V reset/resume sequence. A generic SWD reset can halt HPM.
-            result["reset_handled_by_rom_api"] = True
+            result["reset_handled_by_rom_api"] = not jlink_mode
             result["verified"] = False
             if verify:
                 self._verify_firmware_readback(firmware, _fmt_hex(address))
                 result["verified"] = True
+            if jlink_mode and reset_after:
+                self.reset()
+            if not _defer_probe_cleanup:
+                from mklink.online_files import cleanup_firmware
+                result['temporary_files'] = cleanup_firmware(self._flash, result)
+            return result
+
+        if getattr(self._bridge, "transport_kind", "") == "jlink":
+            # J-Link uses its own device database instead of MKLink FLM
+            # deployment, so program the image directly.
+            if ext not in (".bin", ".hex"):
+                raise DeviceError("J-Link programming supports BIN or HEX firmware")
+            burn = self._flash.burn_hex if ext == ".hex" else self._flash.burn_bin
+            burn_options = {} if ext == ".hex" else {"addr": flash_base}
+            result = burn(firmware, progress_callback=progress_callback, **burn_options)
+            if not result.get("success"):
+                raise DeviceError(f"Flash failed: {result}")
+            result = dict(result)
+            result["algorithm_source"] = "jlink-flash"
+            result["verified"] = False
+            if verify:
+                self._verify_firmware_readback(firmware, flash_base)
+                result["verified"] = True
+            if reset_after:
+                self.reset()
             if not _defer_probe_cleanup:
                 from mklink.online_files import cleanup_firmware
                 result['temporary_files'] = cleanup_firmware(self._flash, result)
@@ -2183,7 +2318,8 @@ class Device:
         if not selected or len(selected) > 8 or len(set(selected)) != len(selected) or any(type(ch) is not int or not 0 <= ch < 8 for ch in selected) or channel not in selected:
             raise ValueError('channels must be unique integers 0..7 and include channel')
         multiplex = self._bridge.supports_multiplex() is True if hasattr(self._bridge, 'supports_multiplex') else False
-        if not multiplex and (selected != [channel] or channel > 2):
+        jlink = getattr(self._bridge, 'transport_kind', '') == 'jlink'
+        if not multiplex and not jlink and (selected != [channel] or channel > 2):
             raise DeviceError(
                 '当前固件仅支持单个 RTT 通道（0、1 或 2），请选择一个通道或更新探针固件。 '
                 'This firmware supports one RTT channel (0, 1 or 2); select one channel or update the probe firmware.'
@@ -2244,11 +2380,12 @@ class Device:
         else:
             control_block_addr = requested_addr
         control_info = self._read_rtt_control_block(control_block_addr)
-        if not multiplex and control_info['max_up_buffers'] > 3:
+        jlink = getattr(self._bridge, 'transport_kind', '') == 'jlink'
+        if not multiplex and not jlink and control_info['max_up_buffers'] > 3:
             raise DeviceError('RTT up descriptor count exceeds legacy firmware limit of 3')
         if all_channels:
             selected = [item['channel'] for item in control_info['up_buffers']
-                        if item['active'] and item['channel'] < (8 if multiplex else 3)]
+                        if item['active'] and item['channel'] < (8 if (multiplex or jlink) else 3)]
             if not selected:
                 raise DeviceError('RTT control block has no active supported up channels')
             if not multiplex:
@@ -2260,11 +2397,14 @@ class Device:
         session_addr = f"0x{control_block_addr:08X}"
         session_search_size = 4 if mode == 0 else search_size
 
-        from mklink.rtt import RTTSession
-        if multiplex:
+        if jlink:
+            from mklink.jlink.rtt import JLinkRTTSession
+            session = JLinkRTTSession(self._bridge, channel=channel, channels=selected)
+        elif multiplex:
             from mklink.mux_rtt import MuxRTTSession
             session = MuxRTTSession(self._bridge._mux, control_info, channel, selected)
         else:
+            from mklink.rtt import RTTSession
             session = RTTSession(self._bridge, channel=channel)
         self._rtt_session = session
         try:

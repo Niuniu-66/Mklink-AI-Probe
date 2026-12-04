@@ -69,3 +69,44 @@ def filter_mklink_probes(
         records_by_id.values(),
         key=lambda record: (record.product_name.casefold(), record.unique_id),
     )
+
+
+def list_flash_probes(
+    probes: Iterable[Any],
+    *,
+    include_jlink: bool = True,
+    jlink_emulators: Iterable[Any] | None = None,
+) -> list[ProbeRecord]:
+    """Return MKLink and (optionally) SEGGER J-Link probes for online flash.
+
+    J-Link ids carry an explicit ``jlink:`` prefix so backend routing never
+    has to guess from a USB serial number.  Callers may inject the emulator
+    list so tests and embedded services never touch local hardware.
+    """
+    records = filter_mklink_probes(probes)
+    if include_jlink:
+        try:
+            if jlink_emulators is None:
+                from mklink.jlink import enumerate_emulators
+
+                emulators = enumerate_emulators()
+            else:
+                emulators = list(jlink_emulators)
+            for emulator in emulators:
+                records.append(
+                    ProbeRecord(
+                        unique_id=f"jlink:{emulator.serial}",
+                        vendor_name="SEGGER",
+                        product_name=emulator.product or "J-Link",
+                        description=emulator.firmware,
+                        vid=0x1366,
+                        pid=0x0101,
+                        serial_number=emulator.serial,
+                    )
+                )
+        except Exception:
+            pass
+    return sorted(
+        records,
+        key=lambda record: (record.product_name.casefold(), record.unique_id),
+    )

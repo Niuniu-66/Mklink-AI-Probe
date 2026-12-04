@@ -744,8 +744,15 @@ class RuntimeGate:
                 return await reject(422, 'Control body must be an object')
             if online_flash and selected.get('local_usb', True) is not True:
                 return await reject(409, 'Transport requires shared native flash jobs; local CMSIS-DAP is unavailable')
-            if online_flash and str(body.get("probe_id", "")).casefold() != selected["serial_number"].casefold():
-                return await reject(409, "CMSIS-DAP probe does not match this window's physical probe")
+            if online_flash:
+                requested_probe = str(body.get("probe_id", "")).strip().casefold()
+                accepted = {
+                    str(selected.get("serial_number", "")).strip().casefold(),
+                    str(selected.get("port", "")).strip().casefold(),
+                }
+                accepted.discard("")
+                if requested_probe not in accepted:
+                    return await reject(409, "CMSIS-DAP probe does not match this window's physical probe")
             if validated_capability:
                 try:
                     body = validate_arguments(validated_capability, body)

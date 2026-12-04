@@ -4,3 +4,9 @@
 /.worktrees/
 /.build/
 /Mklink-AI-Probe/_maintainer/local/builtin_flm/
+
+# Local tooling artifacts
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/

@@ -379,8 +379,10 @@ def prepare_online_flash_connect(state: dict[str, Any], request) -> None:
                 raise ValueError(f"烧录目标 {request.target_part} 与实读 {hardware['profile']} 不匹配")
     from mklink.hpm_config import is_hpm_target
 
+    jlink_probe = str(request.probe_id or "").strip().casefold().startswith("jlink:")
     if (
         not is_hpm_target(request.target_part)
+        and not jlink_probe
         and request.reset_mode != "power-cycle"
     ):
         return
@@ -1782,8 +1784,11 @@ def create_app(
         from mklink.discovery import list_available_ports
         if _state.get("shared_runtime"):
             from mklink.probes import inventory
-            return [{**probe, "device": probe["port"], "manufacturer": "MicroKeen",
-                     "vid": 0x0D28, "pid": 0x0202} for probe in inventory()]
+            return [{**probe, "device": probe["port"],
+                     "manufacturer": "SEGGER" if probe.get("backend") == "jlink" else "MicroKeen",
+                     "vid": 0x1366 if probe.get("backend") == "jlink" else 0x0D28,
+                     "pid": 0x0101 if probe.get("backend") == "jlink" else 0x0202}
+                    for probe in inventory()]
         return list_available_ports()
 
     @app.get("/api/ports/uart")
@@ -2337,6 +2342,26 @@ def create_app(
         try:
             port = None
             dev = _state.get("device")
+            skipped = {
+                "status": "skipped",
+                "error": "J-Link 调试器没有 MKLink 下载器固件；固件由 SEGGER J-Link 软件维护，无需升级。",
+                "current_version": None,
+                "min_required_version": None,
+                "recommended_uf2": None,
+                "all_uf2s": [],
+                "firmware_dir": None,
+                "instructions": "请使用 SEGGER J-Link 官方工具更新调试器固件（如需要）。",
+            }
+            if dev is not None and getattr(getattr(dev, "_bridge", None), "transport_kind", "") == "jlink":
+                return skipped
+            if _state.get("shared_runtime"):
+                from mklink.probes import select_probe
+                try:
+                    selected = select_probe(_state.get("shared_probe_id"))
+                except Exception:
+                    selected = None
+                if selected and selected.get("backend") == "jlink":
+                    return skipped
             if dev is not None and getattr(dev, "port", None):
                 port = dev.port
             root = _fc._resolve_firmware_root()
@@ -2363,6 +2388,12 @@ def create_app(
         from mklink import firmware_check as _fc
         from mklink.desktop_install import DesktopInstallInProgress
 
+        dev = _state.get("device")
+        if dev is not None and getattr(getattr(dev, "_bridge", None), "transport_kind", "") == "jlink":
+            raise HTTPException(
+                status_code=422,
+                detail="J-Link 调试器没有 MKLink 下载器固件；请使用 SEGGER 官方工具更新 J-Link 固件。",
+            )
         device = None
         try:
             root = _fc._resolve_firmware_root()

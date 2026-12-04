@@ -34,6 +34,10 @@
 | 串口 | `gui_call("uart_ports"/"serial_start"/"serial_send"/"serial_history"/"serial_stop")` | 见 [串口](commands-serial.md) |
 
 > bytes 在 MCP 经 hex 字符串往返（`read_memory`→hex，`write_memory`/`serial_send`/`flush_memory`←hex）。
+>
+> 使用 SEGGER J-Link 时，探针 ID 为 `jlink:<序列号>`；在线烧录、内存、RTT、SuperWatch
+> 和 HPM RISC-V 调试可用，串口/Modbus、SystemView、脱机、OTP、供电控制不可用。
+> 详见 [J-Link 指南](jlink.md)。
 
 ## CLI 命令速查（无 MCP 或未覆盖功能）
 

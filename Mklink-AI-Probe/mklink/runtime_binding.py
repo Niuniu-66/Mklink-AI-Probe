@@ -52,7 +52,9 @@ class RuntimeBinding:
             from mklink.probes import rebind_runtime
             old_id, old_lock = self.info['probe_id'], self.lock
             transport = 'cdc'
-            if probe_id.startswith('s3-'):
+            if probe_id.startswith('jlink-'):
+                transport = 'jlink'
+            elif probe_id.startswith('s3-'):
                 # Registration cannot change while this owner lock is held.
                 from mklink.s3_registry import load_nodes
                 node = load_nodes().get(probe_id)

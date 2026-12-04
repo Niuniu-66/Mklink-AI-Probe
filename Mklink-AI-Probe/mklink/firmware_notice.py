@@ -46,6 +46,9 @@ class FirmwareNotice:
         device = state.get('device')
         if device is None or not device.connected:
             return None
+        # SEGGER probes have no MKLink firmware update channel.
+        if getattr(getattr(device, '_bridge', None), 'transport_kind', '') == 'jlink':
+            return None
         connection = dict(probe_id=state.get('shared_probe_id') or device.port,
                           device_generation=state.get('device_generation', 0))
         identity = cached_identity(device)

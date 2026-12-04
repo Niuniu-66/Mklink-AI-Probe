@@ -116,8 +116,8 @@ def find_mklink_cdc_port(serial_number: object = None) -> str | None:
 
 
 def list_available_ports() -> list[dict]:
-    """列出所有可用的串行端口。"""
-    return [
+    """列出所有可用的串行端口，以及可连接的 J-Link。"""
+    entries = [
         {
             "device": p.device,
             "description": p.description,
@@ -127,6 +127,24 @@ def list_available_ports() -> list[dict]:
         }
         for p in list_ports.comports()
     ]
+    try:
+        from mklink.jlink import enumerate_emulators
+
+        for emulator in enumerate_emulators():
+            entries.append(
+                {
+                    "device": f"jlink:{emulator.serial}",
+                    "description": " ".join(
+                        part for part in (emulator.product, emulator.firmware) if part
+                    ) or "SEGGER J-Link",
+                    "manufacturer": "SEGGER",
+                    "vid": 0x1366,
+                    "pid": 0x0101,
+                }
+            )
+    except Exception:
+        pass
+    return entries
 
 
 def _windows_volume_label(root: str) -> str | None:

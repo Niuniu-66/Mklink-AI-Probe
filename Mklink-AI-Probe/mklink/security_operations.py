@@ -127,7 +127,7 @@ def start_security_operation(services, arguments, *, probe_id):
         _target_flash_configuration)
     from mklink.cmsis_dap.security import require_security_capability
 
-    _selected_probe(services.probe_provider, probe_id)
+    _selected_probe(services.probe_provider, probe_id, getattr(services, 'jlink_provider', None))
     target = _resolved_target(services.catalog, part)
     security = require_security_capability(target.part_number)
     nrf54l_ctrl_ap = security.family == 'nrf54l15-ctrl-ap'

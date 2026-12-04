@@ -88,7 +88,7 @@ export interface DeviceStatus {
   target_attach?: { profile: string; mem_ap: number } | null
   firmware_update?: FirmwareUpdateNotice | null
   firmware_compatibility?: FirmwareCompatibility | null
-  probe_product?: 'MKLink' | 'HPMLINK'
+  probe_product?: 'MKLink' | 'HPMLINK' | 'J-Link'
   connection_recovery?: { state: string; attempts: number; error?: string; errors?: string[]; restored_at?: number }
   device_generation?: number
   clock_hz?: number | null

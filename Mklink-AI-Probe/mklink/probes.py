@@ -72,6 +72,24 @@ def inventory() -> list[dict]:
     for probe in wireless:
         probe['alias'] = aliases.get(probe['probe_id'], '')
         probes.append(probe)
+    from mklink.jlink import enumerate_emulators
+    for emulator in enumerate_emulators():
+        probe_id = f"jlink-{emulator.serial}"
+        probes.append({
+            "probe_id": probe_id,
+            "port": f"jlink:{emulator.serial}",
+            "vid": 0x1366,
+            "pid": 0x0101,
+            "serial_number": emulator.serial,
+            "description": " ".join(
+                part for part in (emulator.product, emulator.firmware) if part
+            ) or "SEGGER J-Link",
+            "location": "",
+            "identity_stable": True,
+            "local_usb": True,
+            "alias": aliases.get(probe_id, ""),
+            "backend": "jlink",
+        })
     return sorted(probes, key=lambda p: (p["alias"].casefold(), p["probe_id"]))
 
 

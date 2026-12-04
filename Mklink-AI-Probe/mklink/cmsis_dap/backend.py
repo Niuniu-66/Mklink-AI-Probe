@@ -868,27 +868,50 @@ class HpmRomBackend:
 
 
 class RoutingFlashBackend:
-    """Select the HPM ROM backend or pyOCD once per connection."""
+    """Select the HPM ROM, J-Link or pyOCD backend once per connection."""
 
     def __init__(
         self,
         pyocd_factory: Optional[Callable[[], Any]] = None,
         hpm_factory: Optional[Callable[[], Any]] = None,
+        jlink_factory: Optional[Callable[[], Any]] = None,
     ) -> None:
         self._pyocd_factory = pyocd_factory or PyOcdBackend
         self._hpm_factory = hpm_factory or HpmRomBackend
+        self._jlink_factory = jlink_factory
         self._backend: Any = None
+
+    @staticmethod
+    def _jlink_probe(probe: Any) -> bool:
+        return isinstance(probe, str) and probe.strip().casefold().startswith("jlink:")
 
     def connect(self, probe: Any, target: str, frequency: int, **kwargs: Any) -> None:
         from mklink.hpm_config import is_hpm_target
 
         self.disconnect()
+        jlink = self._jlink_probe(probe)
         if is_hpm_target(target):
-            backend = self._hpm_factory()
+            if jlink:
+                factory = self._jlink_factory
+                if factory is None:
+                    from mklink.jlink.flash import JLinkFlashBackend
+
+                    factory = JLinkFlashBackend
+                backend = factory()
+            else:
+                backend = self._hpm_factory()
         else:
             backend = self._pyocd_factory()
             kwargs.pop("board", None)
             kwargs.pop("hpm_flash_cfg", None)
+            if jlink:
+                # pyOCD can drive a J-Link, but it matches the bare serial.
+                probe = probe.strip()[len("jlink:"):]
+        if jlink and kwargs.get("reset_mode") == "power-cycle":
+            raise FlashError(
+                FlashErrorCode.TARGET_NOT_SUPPORTED,
+                "J-Link 不提供目标供电控制，无法执行断电复位",
+            )
         backend.connect(probe=probe, target=target, frequency=frequency, **kwargs)
         self._backend = backend
 
@@ -3549,6 +3572,8 @@ class PyOcdBackend:
     def _resolve_probe(self, probe: Any) -> Any:
         if not isinstance(probe, str):
             return probe
+        if probe.strip().casefold().startswith("jlink:"):
+            probe = probe.strip()[len("jlink:"):]
         provider = self._probe_provider
         if provider is None:
             DebugProbeAggregator = import_pyocd_attr(

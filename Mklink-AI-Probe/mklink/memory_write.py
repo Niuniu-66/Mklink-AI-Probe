@@ -124,7 +124,8 @@ def execute_flush(device, parsed, *, verify=False):
     ) as observation:
         total = sum(len(data) for _, data in parsed)
         mux = None
-        if isinstance(getattr(device._bridge, 'attach_profile', None), MuxAttachProfile):
+        if (isinstance(getattr(device._bridge, 'attach_profile', None), MuxAttachProfile)
+                or getattr(device._bridge, 'transport_kind', '') == 'jlink'):
             mux = device._bridge.enable_multiplex()
             quantum = mux.transfer_quantum
             # One native write per batch. A later error must not count the

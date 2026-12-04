@@ -28,7 +28,7 @@ from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 from mklink.cmsis_dap.backend import _pack_flm_address_offset
 from mklink.cmsis_dap.errors import FlashError, FlashErrorCode
 from mklink.cmsis_dap.models import JobRequest, JobState, MemoryRegion, TargetRecord
-from mklink.cmsis_dap.probes import filter_mklink_probes
+from mklink.cmsis_dap.probes import filter_mklink_probes, list_flash_probes
 from mklink.cmsis_dap.pyocd_runtime import import_pyocd_attr
 from mklink.remote.resource_manager import ResourceError
 
@@ -66,6 +66,9 @@ class OnlineFlashServices:
     probe_provider: Callable[[], Sequence[object]]
     target_memory_provider: Callable[[str], Sequence[MemoryRegion]]
     paths: object
+    # Production sets this to SEGGER enumeration. Injected test services keep
+    # it None so fake probe providers never pick up local hardware.
+    jlink_provider: Optional[Callable[[], Sequence[object]]] = None
     custom_flms: object = None
     configuration_lock: object = field(default_factory=threading.RLock)
     image_targets: Dict[str, object] = field(default_factory=dict)
@@ -84,6 +87,12 @@ def _production_probe_provider() -> Sequence[object]:
     )
 
     return DebugProbeAggregator.get_all_connected_probes()
+
+
+def _production_jlink_provider() -> Sequence[object]:
+    from mklink.jlink import enumerate_emulators
+
+    return enumerate_emulators()
 
 
 def create_default_online_flash_services(
@@ -112,6 +121,7 @@ def create_default_online_flash_services(
             prepare_connect=prepare_connect,
         ),
         probe_provider=_production_probe_provider,
+        jlink_provider=_production_jlink_provider,
         target_memory_provider=lambda part_number: default_target_memory_provider(
             part_number, paths
         ),
@@ -966,17 +976,43 @@ def _captured_image_flash_regions(
     return tuple(expanded), tuple(overrides)
 
 
-def _selected_probe(provider: Callable[[], Sequence[object]], probe_id: str) -> object:
-    records = filter_mklink_probes(provider())
+def _jlink_records(
+    provider: Optional[Callable[[], Sequence[object]]],
+) -> list[object]:
+    if provider is None:
+        return []
+    try:
+        return list(provider())
+    except Exception:
+        _LOG.debug("J-Link enumeration failed", exc_info=True)
+        return []
+
+
+def _selected_probe(
+    provider: Callable[[], Sequence[object]],
+    probe_id: str,
+    jlink_provider: Optional[Callable[[], Sequence[object]]] = None,
+) -> object:
+    records = list_flash_probes(provider(), jlink_emulators=_jlink_records(jlink_provider))
     for record in records:
         if record.unique_id == probe_id:
             return record
-    raise FlashError(FlashErrorCode.MKLINK_DAP_NOT_FOUND, "MKLink DAP probe was not found")
+    raise FlashError(FlashErrorCode.MKLINK_DAP_NOT_FOUND, "选择的调试器探针未找到")
 
 
-def _enumerate_probes(provider: Callable[[], Sequence[object]]) -> list[object]:
+def _enumerate_probes(
+    provider: Callable[[], Sequence[object]],
+    jlink_provider: Optional[Callable[[], Sequence[object]]] = None,
+) -> list[object]:
     try:
-        return filter_mklink_probes(provider())
+        # Always run the configured provider so an injected provider failure is
+        # still reported, even when no J-Link is present.
+        probes = provider()
+        return list_flash_probes(
+            probes, jlink_emulators=_jlink_records(jlink_provider)
+        )
+    except FlashError:
+        raise
     except Exception as error:
         _LOG.exception("CMSIS-DAP probe enumeration failed")
         raise FlashError(
@@ -1264,7 +1300,8 @@ def _start_job_with_configuration(
             )
         board = body.board
         hpm_flash_cfg = body.hpm_flash_cfg
-        if hpm_target:
+        jlink_job = str(body.probe_id or "").strip().casefold().startswith("jlink:")
+        if hpm_target and not jlink_job:
             board, hpm_flash_cfg = normalize_hpm_configuration(
                 target.part_number, board=board, flash_cfg=hpm_flash_cfg
             )
@@ -1673,11 +1710,18 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
                 device = getattr(request.app.state, 'mklink_state', {}).get('device')
                 serial = presence['probe']['serial_number'].casefold()
                 clocks = cached_flash_clocks(device, presence['probe'].get('port'))
-        records = await _blocking(_enumerate_probes, services.probe_provider)
+        records = await _blocking(_enumerate_probes, services.probe_provider, services.jlink_provider)
         if control is not None and identity != control.identity_stamp():
             raise HTTPException(409, 'Device connection changed during discovery; refresh probes')
         if serial is not None:
-            records = [record for record in records if record.unique_id.casefold() == serial]
+            def matches(record):
+                unique_id = record.unique_id.casefold()
+                if unique_id == serial:
+                    return True
+                prefix, separator, bare = unique_id.partition(":")
+                return bool(separator) and bare == serial
+
+            records = [record for record in records if matches(record)]
         rows = _json_primitive(records)
         if clocks:
             for row in rows:
@@ -2140,7 +2184,7 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
         async def start():
             if not body.probe_id or not body.target_part:
                 raise HTTPException(status_code=422, detail="probe_id and target_part are required")
-            await _blocking(_selected_probe, services.probe_provider, body.probe_id)
+            await _blocking(_selected_probe, services.probe_provider, body.probe_id, services.jlink_provider)
             target = await _blocking(_resolved_target, services.catalog, body.target_part)
             job_id, snapshot = await _blocking(
                 _start_job_with_configuration, services, body, target)

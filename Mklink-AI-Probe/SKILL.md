@@ -13,12 +13,13 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
   检查不阻塞任务，离线继续；不为查版本额外连接，不自动安装或中断设备任务。
 - **下载后端**：除 HPM ROM 或用户指定方式外，依次选 IDE、pyOCD、脱机。
   先读[下载优先级](references/firmware-download-priority.md)，复用 Keil 配置；工程初始化可选。
+  J-Link 探针为 `jlink:<序列号>`；烧录须精确型号，其余见 [J-Link 指南](references/jlink.md)。
 - 优先共享 MCP，先读[共享后台](references/shared-runtime.md)。
   S32K3 用 `connect(probe=...)` 识别实物，ELF 提供符号。
   **GUI 共用连接**：`connect(probe=...)` 复用工程/符号；`gui_call` 调用共享能力。
   RTT 已运行时无参数 `rtt_start()` 订阅，用 `rtt_read_channel` 读取。
   不发送旧 `RTTView.start/stop`，不另开串口；缺能力不退回独占。
-- **边展示边分析**：对任何调试问题，判断实时波形或日志能否帮助回答、区分原因或验证结论。有帮助就主动复用或打开可见 GUI，同时分析同一采集流，无需用户点名。多项对照用[灵活面板](references/agent-ui.md)。源码已足以回答时直接说明，后台分析或静态导出按用户要求。见[实时展示](references/gui-control.md#边展示边分析)。
+- **边展示边分析**：能用波形/日志验证的，主动打开 GUI 分析同一采集流。多项对照用[灵活面板](references/agent-ui.md)。源码足以回答就直说；后台导出按需。见[实时展示](references/gui-control.md#边展示边分析)。
 - **占用先查后台**：`runtime_status(probe=...)` 无需连接，查询会话、采集和任务。
   GUI 关闭不等于后台退出，AI 任务完成须 `detach`。占用/失败时读
   [控制权与恢复](references/runtime-recovery.md)。

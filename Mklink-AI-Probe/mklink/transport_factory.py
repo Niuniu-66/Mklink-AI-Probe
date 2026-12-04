@@ -20,5 +20,8 @@ def create_bridge(port, **options):
         except KeyError:
             raise ConnectionError('S3 registration missing; no USB fallback') from None
         return WirelessBridge.from_node(node)
+    if str(port).strip().casefold().startswith('jlink:'):
+        from mklink.jlink.bridge import JLinkBridge
+        return JLinkBridge(port, **options)
     from mklink.bridge import MKLinkSerialBridge
     return MKLinkSerialBridge(port, **options)

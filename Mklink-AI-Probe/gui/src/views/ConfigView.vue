@@ -75,6 +75,7 @@ const selectedProbeMissing = computed(() => sharedRuntime.value && localPortExpl
 let localPortTouched = false
 const probePorts = ref<PortInfo[]>([])
 const selectedProbe = computed(() => probePorts.value.find(port => port.device === localPort.value))
+const jlinkSelected = computed(() => localPort.value.trim().toLowerCase().startsWith('jlink:'))
 const switchingProbe = computed(() => sharedRuntime.value && deviceStatus.value.connected && localPortExplicit.value
   && !!selectedProbe.value && localPort.value !== deviceStatus.value.port)
 const boundProbeId = computed(() => sharedRuntime.value && deviceStatus.value.probe_id !== 'lobby'
@@ -596,6 +597,9 @@ onUnmounted(() => {
           </button>
         </div>
 
+        <p v-if="jlinkSelected" class="connection-detail" data-testid="jlink-hint">
+          {{ tr('J-Link 模式：支持在线烧录、内存读写、RTT、SuperWatch 与 RISC-V 调试；串口/Modbus、SystemView、脱机烧录等 MKLink 专属功能不可用。', 'J-Link mode: online flash, memory access, RTT, SuperWatch and RISC-V debug are available. Serial/Modbus, SystemView and offline programming are MKLink-only.') }}
+        </p>
         <div v-if="sharedRuntime && selectedProbe?.probe_id" class="connection-detail" data-testid="selected-probe-id">
           {{ selectedProbe.probe_id }}
         </div>

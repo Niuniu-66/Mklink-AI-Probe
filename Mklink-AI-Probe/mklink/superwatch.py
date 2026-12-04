@@ -384,12 +384,24 @@ def poll_blocks(
 
 
 def _open_sampling_bridge(port):
-    from mklink.bridge import MKLinkSerialBridge
     from mklink.cli import _resolve_port
+    from mklink.transport_factory import create_bridge
+
+    resolved = _resolve_port(port)
+    if str(resolved).strip().casefold().startswith('jlink:'):
+        bridge = create_bridge(resolved)
+        try:
+            bridge.connect()
+        except BaseException:
+            bridge.close()
+            raise
+        return bridge
+
+    from mklink.bridge import MKLinkSerialBridge
     from mklink.device import initialize_target
     from mklink.flash import MKLinkFlash
 
-    bridge = MKLinkSerialBridge(_resolve_port(port))
+    bridge = MKLinkSerialBridge(resolved)
     try:
         if not bridge.connect():
             raise ConnectionError("MKLink connection failed")
@@ -1073,12 +1085,19 @@ def run_superwatch_visualizer(
         webbrowser.open(url)
 
     def _poll_loop() -> None:
-        from mklink.bridge import MKLinkSerialBridge
         from mklink.cli import _resolve_port
+        from mklink.transport_factory import create_bridge
 
         resolved_port = _resolve_port(port)
-        bridge = MKLinkSerialBridge(resolved_port)
-        if not bridge.connect():
+        bridge = create_bridge(resolved_port)
+        try:
+            connected = bridge.connect()
+        except Exception as error:
+            connected = False
+            server.set_stream_health("error", str(error))
+            server.push_event("error", {"message": str(error)})
+            return
+        if not connected:
             server.set_stream_health("error", "Bridge connect failed")
             server.push_event("error", {"message": "Bridge connect failed"})
             return

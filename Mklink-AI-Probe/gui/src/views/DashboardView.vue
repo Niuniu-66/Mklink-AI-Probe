@@ -17,9 +17,9 @@
           <button :class="['tab-btn', { active: tab === 'superwatch' }]" @click="tab = 'superwatch'">SuperWatch</button>
           <button :class="['tab-btn', { active: tab === 'hardfault' }]" @click="tab = 'hardfault'">HardFault</button>
           <button :class="['tab-btn', { active: tab === 'memory' }]" @click="tab = 'memory'">Memory</button>
-          <button :disabled="IS_REMOTE" :class="['tab-btn', { active: tab === 'serial' }]" @click="tab = 'serial'">{{ tr('串口助手', 'Serial Assistant') }}</button>
-          <button :disabled="IS_REMOTE" :class="['tab-btn', { active: tab === 'modbus' }]" @click="tab = 'modbus'">Modbus</button>
-          <button :class="['tab-btn', { active: tab === 'systemview' }]" @click="tab = 'systemview'">RTOS Trace</button>
+          <button :disabled="IS_REMOTE || jlinkDevice" :title="jlinkDevice ? tr('J-Link 不提供串口', 'J-Link has no UART') : undefined" :class="['tab-btn', { active: tab === 'serial' }]" @click="tab = 'serial'">{{ tr('串口助手', 'Serial Assistant') }}</button>
+          <button :disabled="IS_REMOTE || jlinkDevice" :title="jlinkDevice ? tr('J-Link 不提供串口', 'J-Link has no UART') : undefined" :class="['tab-btn', { active: tab === 'modbus' }]" @click="tab = 'modbus'">Modbus</button>
+          <button :disabled="jlinkDevice" :title="jlinkDevice ? tr('J-Link 路径暂不支持 SystemView 采集', 'SystemView capture is not available over J-Link yet') : undefined" :class="['tab-btn', { active: tab === 'systemview' }]" @click="tab = 'systemview'">RTOS Trace</button>
           <button :class="['tab-btn', { active: tab === 'symbols' }]" @click="tab = 'symbols'">{{ tr('符号表', 'Symbols') }}</button>
           <button :class="['tab-btn', { active: tab === 'workbench' }]" @click="tab = 'workbench'">{{ tr('灵活面板', 'Flexible Panels') }}</button>
         </div>
@@ -139,6 +139,7 @@ const {
 } = useDashboardSetup()
 const { refresh: refreshResource, getBridgeOwner } = useResourceStatus()
 const dashboardTabs = new Set(['workbench', 'rtt', 'superwatch', 'memory', 'symbols', 'hardfault', 'serial', 'modbus', 'systemview'])
+const jlinkDevice = computed(() => deviceStatus.value.connected && deviceStatus.value.probe_product === 'J-Link')
 const routeTab = Array.isArray(route.query.tab) ? route.query.tab[0] : route.query.tab
 const tab = ref(typeof routeTab === 'string' && dashboardTabs.has(routeTab) && (!IS_REMOTE || !['serial', 'modbus'].includes(routeTab)) ? routeTab : 'rtt')
 const workbenchOpened = ref(tab.value === 'workbench')

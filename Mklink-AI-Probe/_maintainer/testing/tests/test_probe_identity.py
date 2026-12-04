@@ -11,11 +11,16 @@ def port(name, serial, location='1-1:x.4'):
                            description='Test probe', interface=None, hwid=f'USB MI_04 SER={serial}')
 
 
+def cdc_inventory():
+    """MSerial probe rows only; SEGGER hardware may be attached to the host."""
+    return [probe for probe in inventory() if probe.get('backend') != 'jlink']
+
+
 def test_alias_survives_com_renumbering_and_usb_location_change(monkeypatch, tmp_path):
     monkeypatch.setenv('MKLINK_RUNTIME_DIR', str(tmp_path))
     ports = [port('COM10', 'test-unique-a')]
     monkeypatch.setattr('serial.tools.list_ports.comports', lambda: ports)
-    before = inventory()[0]['probe_id']
+    before = cdc_inventory()[0]['probe_id']
     assert set_alias('COM10', '电机板')['firmware_changed'] is False
     ports[:] = [port('COM99', 'test-unique-a', '1-8:x.4')]
     selected = select_probe('电机板')
@@ -56,7 +61,7 @@ def test_selection_errors_distinguish_missing_ambiguous_and_required(monkeypatch
 def test_duplicate_serials_are_separate_but_cannot_get_persistent_alias(monkeypatch, tmp_path):
     monkeypatch.setenv('MKLINK_RUNTIME_DIR', str(tmp_path))
     monkeypatch.setattr('serial.tools.list_ports.comports', lambda: [port('COM10', 'duplicate'), port('COM20', 'duplicate', '1-2:x.4')])
-    probes = inventory()
+    probes = cdc_inventory()
     assert probes[0]['probe_id'] != probes[1]['probe_id']
     assert not any(p['identity_stable'] for p in probes)
     with pytest.raises(RuntimeErrorResponse, match='unique USB serial'):
@@ -95,7 +100,7 @@ def test_simultaneous_clients_reuse_one_worker_but_other_probe_is_independent(mo
     from mklink.runtime import discover, ensure_runtime, request
     monkeypatch.setenv('MKLINK_RUNTIME_DIR', str(tmp_path / 'registry'))
     monkeypatch.setattr('serial.tools.list_ports.comports', lambda: [port('COM10', 'a'), port('COM20', 'b')])
-    first, second = inventory()
+    first, second = cdc_inventory()
     workers = []
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:

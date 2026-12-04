@@ -45,6 +45,7 @@ AI 助手需要本地文件和程序执行能力。普通网页聊天需连接�
 | 内存、寄存器与故障 | 读取目标内存和寄存器，结合工程符号调试、单步和分析 HardFault 现场 |
 | 串口与 Modbus | 收发文本或二进制数据，进行 Modbus 设备读写；需要连接相应串口线路 |
 | ISP 与 HPM | 按目标芯片和下载器能力使用串口 ISP、HPM JTAG、脱机配置及 OTP 工具；需要配套固件和实际接线 |
+| J-Link 调试器 | 直接使用 SEGGER J-Link 连接目标：在线烧录、内存读写、RTT、SuperWatch 和 RISC-V 调试；串口/脱机/OTP 等 MKLink 专属功能不可用，详见 [J-Link 参考](https://github.com/MicroKeen/Mklink-AI-Probe/blob/main/Mklink-AI-Probe/references/jlink.md) |
 | 远程调试 | 在设备现场运行 Site Agent，从远端通过界面或 AI 工具访问设备 |
 | 诊断导出 | 在“配置 → 后台管理”导出诊断包，保留带时间戳的连接、错误和重连记录，便于复现问题后反馈 |
 

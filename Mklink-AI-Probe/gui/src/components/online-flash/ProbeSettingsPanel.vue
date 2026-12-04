@@ -20,6 +20,7 @@ const props = defineProps<{
   resetVoltageMv: 1800 | 3300 | 5000
   busy: boolean
   error: string
+  jlink?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -49,7 +50,7 @@ async function updateResetVoltage(value: 1800 | 3300 | 5000, input: HTMLInputEle
 <template>
   <section class="panel-block">
     <div class="panel-title"><span>{{ tr('设备接入', 'Probe Connection') }}</span><button class="refresh-probes" :disabled="busy" @click="$emit('refresh')"><RefreshCw :size="13"/>{{ tr('刷新', 'Refresh') }}</button></div>
-    <label><span class="probe-label">{{ tr('MKLink 探针', 'MKLink Probe') }}</span>
+    <label><span class="probe-label">{{ jlink ? tr('J-Link 调试器', 'J-Link probe') : tr('MKLink 探针', 'MKLink Probe') }}</span>
       <select data-testid="probe-select" :value="selectedId" :disabled="busy" @change="$emit('update:selectedId', ($event.target as HTMLSelectElement).value)">
         <option value="">{{ tr('请选择探针', 'Select a probe') }}</option>
         <option v-for="probe in probes" :key="probe.unique_id" :value="probe.unique_id">
@@ -57,7 +58,7 @@ async function updateResetVoltage(value: 1800 | 3300 | 5000, input: HTMLInputEle
         </option>
       </select>
     </label>
-    <p v-if="!probes.length" class="hint">{{ tr('未发现精确匹配的 MKLink CMSIS-DAP 探针', 'No exact MKLink CMSIS-DAP probe found') }}</p>
+    <p v-if="!probes.length" class="hint">{{ tr('未发现可用的 MKLink 下载器或 J-Link 调试器', 'No MKLink probe or J-Link debugger found') }}</p>
     <p v-if="error" class="error">{{ error }}</p>
   </section>
   <details class="connection-details">
@@ -78,10 +79,10 @@ async function updateResetVoltage(value: 1800 | 3300 | 5000, input: HTMLInputEle
     </label>
     <label>{{ tr('复位方式', 'Reset Mode') }}
       <select data-testid="reset-mode" :disabled="busy" :value="resetMode" @change="$emit('update:resetMode', ($event.target as HTMLSelectElement).value)">
-        <option value="default">{{ tr('默认', 'Default') }}</option><option value="hardware">{{ tr('硬件复位', 'Hardware reset') }}</option><option value="software">{{ tr('软件复位', 'Software reset') }}</option><option value="power-cycle">{{ tr('断电复位', 'Power-cycle reset') }}</option>
+        <option value="default">{{ tr('默认', 'Default') }}</option><option value="hardware">{{ tr('硬件复位', 'Hardware reset') }}</option><option value="software">{{ tr('软件复位', 'Software reset') }}</option><option v-if="!jlink" value="power-cycle">{{ tr('断电复位', 'Power-cycle reset') }}</option>
       </select>
     </label>
-    <div v-if="resetMode === 'power-cycle'" class="voltage-setting" data-testid="reset-voltage-setting">
+    <div v-if="resetMode === 'power-cycle' && !jlink" class="voltage-setting" data-testid="reset-voltage-setting">
       <span>{{ tr('VCC 恢复电压（默认 3.3V）', 'VCC restore voltage (3.3 V default)') }}</span>
       <div class="voltage-options">
         <label v-for="choice in voltageChoices" :key="choice">
