@@ -2639,6 +2639,11 @@ class Device:
             self._project_root,
             source_path=self._axf,
         )
+        if getattr(self._bridge, 'transport_kind', '') == 'jlink':
+            raise DeviceError(
+                'SystemView 采集依赖 MKLink MUX 通道，J-Link 路径暂不支持；RTT 日志仍可用。 '
+                'SystemView capture requires MKLink MUX; use RTT logging over J-Link instead.'
+            )
         if not self._prepare_rtt_transport():
             raise DeviceError('SystemView requires shared MUX firmware; update the probe firmware')
         from mklink.mux import MuxTransport
@@ -3053,7 +3058,10 @@ class Device:
     def _require_cortex_m_debug(self):
         self._require_connected()
         if "HPM" in self.mcu_name.upper() or getattr(self._bridge, "idcode", None) == 0x1000563D:
-            raise ValueError("CPU debug control requires a Cortex-M target; HPM RISC-V control is not supported by this API")
+            raise ValueError(
+                "CPU debug control requires a Cortex-M target; HPM RISC-V control uses "
+                "hpm_debug (halt/resume/step/read-register/breakpoint-*)"
+            )
 
     def halt(self):
         self._require_cortex_m_debug()

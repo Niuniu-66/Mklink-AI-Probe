@@ -39,6 +39,8 @@ class SystemViewSession:
             raise ValueError('RTT storage mode must be 0 or 1')
         if self._info is None:
             raise RuntimeError('SystemView requires validated RTT descriptors; use Device.systemview_start')
+        if getattr(self._bridge, 'transport_kind', '') == 'jlink':
+            raise RuntimeError('SystemView 采集依赖 MKLink MUX 通道，J-Link 路径暂不支持')
         if self._bridge.supports_multiplex() is not True:
             raise RuntimeError('SystemView requires shared MUX firmware; update the probe firmware')
         transport = self._bridge.enable_multiplex()
