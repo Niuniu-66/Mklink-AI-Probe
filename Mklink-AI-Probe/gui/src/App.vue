@@ -9,32 +9,6 @@
           :class="['nav-tab', { active: currentTab === tab.key }]"
           @click="navigate(tab.key)"
         >{{ tab.label }}</button>
-        <a
-          class="external-link"
-          data-testid="official-website-link"
-          href="https://microkeenai.com/"
-          target="_blank"
-          rel="noopener noreferrer"
-        >{{ tr('官方网站', 'Website') }}</a>
-        <details ref="storeMenu" class="store-menu" data-testid="taobao-menu" @keydown.esc="dismissStoreWithKeyboard">
-          <summary class="external-link" data-testid="taobao-link">{{ tr('淘宝店铺', 'Stores') }}</summary>
-          <div class="store-menu-panel" @click="closeStoreMenu">
-            <a
-              class="store-menu-item"
-              data-testid="official-store-link"
-              href="https://item.taobao.com/item.htm?ft=t&id=1020501356342"
-              target="_blank"
-              rel="noopener noreferrer"
-            >{{ tr('官方智沐店铺', 'Official Zhi Mu Store') }}</a>
-            <a
-              class="store-menu-item"
-              data-testid="xianji-store-link"
-              href="https://item.taobao.com/item.htm?ft=t&id=1074695414484"
-              target="_blank"
-              rel="noopener noreferrer"
-            >{{ tr('先楫定制店铺', 'Xianji Custom Store') }}</a>
-          </div>
-        </details>
       </nav>
       <div class="header-right">
         <label class="theme-setting">
@@ -226,31 +200,13 @@ watch(backendState, state => {
   }
 }, { immediate: true })
 
-const storeMenu = ref<HTMLDetailsElement | null>(null)
-function closeStoreMenu() {
-  if (storeMenu.value?.open) storeMenu.value.open = false
-}
-function closeStoreFromOutside(event: Event) {
-  if (storeMenu.value?.open && !event.composedPath().includes(storeMenu.value)) closeStoreMenu()
-}
-function dismissStoreWithKeyboard(event: KeyboardEvent) {
-  if (!storeMenu.value?.open) return
-  event.preventDefault()
-  closeStoreMenu()
-  storeMenu.value.querySelector('summary')?.focus()
-}
-
 onMounted(() => {
   if (!isTauri) void restoreSymbolTracking()
-  document.addEventListener('click', closeStoreFromOutside, true)
-  document.addEventListener('focusin', closeStoreFromOutside, true)
   startHealthPolling(5000)
   void checkForUpdates()
 })
 onUnmounted(() => {
   cancelQueuedInstall()
-  document.removeEventListener('click', closeStoreFromOutside, true)
-  document.removeEventListener('focusin', closeStoreFromOutside, true)
   if (statusPollingStarted) stopStatusPolling()
   stopHealthPolling()
   stopWindowLease()
@@ -311,7 +267,7 @@ body {
   display: flex;
   gap: 2px;
 }
-.nav-tab, .external-link {
+.nav-tab {
   height: 44px;
   font-family: var(--font-body);
   font-size: 13px;
@@ -342,53 +298,6 @@ body {
   align-items: center;
   gap: 8px;
 }
-.external-link {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 10px;
-  color: var(--muted);
-  text-decoration: none;
-  white-space: nowrap;
-  border-bottom: 2px solid transparent;
-}
-.store-menu {
-  position: relative;
-}
-.store-menu > summary {
-  list-style: none;
-  cursor: pointer;
-}
-.store-menu > summary::-webkit-details-marker { display: none; }
-.store-menu-panel {
-  position: absolute;
-  z-index: 30;
-  top: calc(100% - 2px);
-  right: 0;
-  display: grid;
-  min-width: 190px;
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  box-shadow: 0 8px 20px rgba(20, 20, 19, 0.12);
-}
-.store-menu-item {
-  display: block;
-  width: 100%;
-  padding: 8px 10px;
-  border: 0;
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-  text-decoration: none;
-  white-space: nowrap;
-}
-.store-menu-item:hover { background: var(--border-subtle); color: var(--accent); }
-.store-menu-pending,
-.store-menu-pending:hover { color: var(--dim); cursor: not-allowed; }
-.external-link:hover { color: var(--accent); border-bottom-color: var(--border); }
 .language-toggle {
   height: 28px;
   display: inline-flex;
@@ -421,12 +330,6 @@ body {
   .nav-tab {
     flex: 0 0 auto;
     padding: 12px 8px;
-  }
-  .external-link { height: 44px; padding: 0 8px; }
-  .store-menu-panel {
-    position: fixed;
-    top: 46px;
-    right: 8px;
   }
   .header-right {
     grid-column: 1 / -1;

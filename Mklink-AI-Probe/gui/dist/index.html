@@ -5,11 +5,45 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>MKLink AI Probe</title>
-    <style>html,body,#app{width:100%;height:100%}body{background:#11151b;margin:0;overflow:hidden}#startup-splash{z-index:10000;box-sizing:border-box;color:#edf1f7;background:radial-gradient(at 50% 44%,#222a35 0%,#11151b 58%);flex-direction:column;justify-content:center;align-items:center;gap:32px;padding:32px;font-family:Segoe UI,Microsoft YaHei,system-ui,sans-serif;transition:opacity .24s;display:flex;position:fixed;inset:0;overflow:hidden}#startup-splash:before{content:"";opacity:.1;pointer-events:none;background-image:linear-gradient(#8193aa 1px,#0000 1px),linear-gradient(90deg,#8193aa 1px,#0000 1px);background-size:48px 48px;position:absolute;inset:0;-webkit-mask-image:radial-gradient(#000,#0000 65%);mask-image:radial-gradient(#000,#0000 65%)}#startup-splash.is-complete{opacity:0;pointer-events:none}#startup-splash.is-probe-switch{background:var(--bg,#11151b);gap:0}#startup-splash.is-probe-switch:before,#startup-splash.is-probe-switch .startup-visual,#startup-splash.is-probe-switch .startup-heading,#startup-splash.is-probe-switch .startup-progress{display:none}.startup-visual{width:min(440px,80vw);position:relative}.startup-circuit{width:100%;height:auto;display:block;overflow:visible}.startup-track{fill:none;stroke:#3c4859;stroke-width:1.5px}.startup-signal{fill:none;stroke:#ee9677;stroke-width:2px;stroke-linecap:round;stroke-dasharray:18 210;animation:3s linear infinite signal-travel}.startup-signal.second{animation-delay:-1.5s}.startup-core{fill:#1b222c;stroke:#ee9677;stroke-width:1.5px}.startup-halo{fill:#ee9677;opacity:.07;transform-origin:50%;animation:3s ease-in-out infinite core-breathe}.startup-mark{fill:none;stroke:#f5ad91;stroke-width:5px;stroke-linecap:round;stroke-linejoin:round}.startup-node{fill:#8394a9}.startup-caption{text-align:center;letter-spacing:.25em;color:#98a7ba;margin:18px 0 0;font-size:11px}.startup-footer{width:min(320px,80vw);position:relative}.startup-heading{justify-content:space-between;align-items:baseline;gap:16px;margin-bottom:20px;display:flex}.startup-brand{letter-spacing:-.6px;font-size:22px;font-weight:650}.startup-brand small{color:#a8b4c4;letter-spacing:.02em;margin-left:8px;font-size:12px;font-weight:400}.startup-progress-track{background:#303947;border-radius:4px;height:5px;overflow:hidden}#startup-progress-fill{border-radius:inherit;background:#ee9677;width:30%;height:100%;transition:width .18s}#startup-percent{text-align:right;font-variant-numeric:tabular-nums;color:#a8b4c4;margin-top:10px;font-size:12px}#startup-retry{color:#edf1f7;cursor:pointer;background:#303947;border:1px solid #8193aa;border-radius:4px;margin:12px auto 0;padding:6px 16px}#startup-status{color:#a8b4c4;text-align:center;min-height:20px;margin:14px 0 0;font-size:12px}@keyframes signal-travel{to{stroke-dashoffset:-228px}}@keyframes core-breathe{50%{opacity:.15;transform:scale(1.06)}}@media (height<=480px){#startup-splash{gap:8px;padding:16px}.startup-visual{width:260px}.startup-caption{display:none}}@media (prefers-reduced-motion:reduce){#startup-splash *,#startup-splash{transition:none!important;animation:none!important}}</style>
-    <script type="module" crossorigin src="./assets/mime-v1/index-mmqg7UOk.js"></script>
-    <link rel="modulepreload" crossorigin href="./assets/mime-v1/vue-runtime-DW7CrOKc.js">
-    <link rel="modulepreload" crossorigin href="./assets/mime-v1/rolldown-runtime-P3Pd_6ND.js">
-    <link rel="modulepreload" crossorigin href="./assets/mime-v1/core-DC81JCzg.js">
+    <style>
+      html, body, #app { width:100%; height:100%; }
+      body { margin:0; overflow:hidden; background:#11151b; }
+      #startup-splash { position:fixed; inset:0; z-index:10000; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:32px; box-sizing:border-box; padding:32px; overflow:hidden; background:radial-gradient(ellipse at 50% 44%,#222a35 0%,#11151b 58%); color:#edf1f7; font-family:'Segoe UI','Microsoft YaHei',system-ui,sans-serif; transition:opacity 240ms ease; }
+      #startup-splash::before { content:''; position:absolute; inset:0; opacity:.1; background-image:linear-gradient(#8193aa 1px,transparent 1px),linear-gradient(90deg,#8193aa 1px,transparent 1px); background-size:48px 48px; mask-image:radial-gradient(ellipse at center,#000,transparent 65%); pointer-events:none; }
+      #startup-splash.is-complete { opacity:0; pointer-events:none; }
+      #startup-splash.is-probe-switch { background:var(--bg,#11151b); gap:0; }
+      #startup-splash.is-probe-switch::before,
+      #startup-splash.is-probe-switch .startup-visual,
+      #startup-splash.is-probe-switch .startup-heading,
+      #startup-splash.is-probe-switch .startup-progress { display:none; }
+      .startup-visual { position:relative; width:min(440px,80vw); }
+      .startup-circuit { display:block; width:100%; height:auto; overflow:visible; }
+      .startup-track { fill:none; stroke:#3c4859; stroke-width:1.5; }
+      .startup-signal { fill:none; stroke:#ee9677; stroke-width:2; stroke-linecap:round; stroke-dasharray:18 210; animation:signal-travel 3s linear infinite; }
+      .startup-signal.second { animation-delay:-1.5s; }
+      .startup-core { fill:#1b222c; stroke:#ee9677; stroke-width:1.5; }
+      .startup-halo { fill:#ee9677; opacity:.07; transform-origin:center; animation:core-breathe 3s ease-in-out infinite; }
+      .startup-mark { fill:none; stroke:#f5ad91; stroke-width:5; stroke-linecap:round; stroke-linejoin:round; }
+      .startup-node { fill:#8394a9; }
+      .startup-caption { text-align:center; margin:18px 0 0; font-size:11px; letter-spacing:.25em; color:#98a7ba; }
+      .startup-footer { position:relative; width:min(320px,80vw); }
+      .startup-heading { display:flex; align-items:baseline; justify-content:space-between; gap:16px; margin-bottom:20px; }
+      .startup-brand { font-size:22px; font-weight:650; letter-spacing:-.6px; }
+      .startup-brand small { font-size:12px; font-weight:400; color:#a8b4c4; letter-spacing:.02em; margin-left:8px; }
+      .startup-progress-track { height:5px; overflow:hidden; background:#303947; border-radius:4px; }
+      #startup-progress-fill { height:100%; width:30%; background:#ee9677; border-radius:inherit; transition:width 180ms ease; }
+      #startup-percent { margin-top:10px; text-align:right; font-size:12px; font-variant-numeric:tabular-nums; color:#a8b4c4; }
+      #startup-retry { margin:12px auto 0; padding:6px 16px; color:#edf1f7; background:#303947; border:1px solid #8193aa; border-radius:4px; cursor:pointer; }
+      #startup-status { min-height:20px; margin:14px 0 0; color:#a8b4c4; font-size:12px; text-align:center; }
+      @keyframes signal-travel { to { stroke-dashoffset:-228; } }
+      @keyframes core-breathe { 50% { opacity:.15; transform:scale(1.06); } }
+      @media(max-height:480px) { #startup-splash { gap:8px; padding:16px; } .startup-visual { width:260px; } .startup-caption { display:none; } }
+      @media(prefers-reduced-motion:reduce) { #startup-splash *, #startup-splash { animation:none!important; transition:none!important; } }
+    </style>
+    <script type="module" crossorigin src="./assets/mime-v1/index-Yt6pCneQ.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/mime-v1/vue-runtime-3WpXCy8-.js">
+    <link rel="modulepreload" crossorigin href="./assets/mime-v1/installSVGRenderer-B19b5JwU.js">
+    <link rel="modulepreload" crossorigin href="./assets/mime-v1/core-CRnXhCds.js">
     <link rel="stylesheet" crossorigin href="./assets/mime-v1/index-D-AiI9Sm.css">
   </head>
   <body>

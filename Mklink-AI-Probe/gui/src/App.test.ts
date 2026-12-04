@@ -150,52 +150,6 @@ describe('App version footer', () => {
     wrapper.unmount()
   })
 
-  it('exposes the official website and ordered store menu without showing raw URLs', () => {
-    const wrapper = mountApp()
-    const website = wrapper.get('[data-testid="official-website-link"]')
-    const store = wrapper.get('[data-testid="taobao-link"]')
-    const official = wrapper.get('[data-testid="official-store-link"]')
-    const xianji = wrapper.get('[data-testid="xianji-store-link"]')
-    expect(website.attributes()).toMatchObject({
-      href: 'https://microkeenai.com/',
-      target: '_blank',
-      rel: 'noopener noreferrer',
-    })
-    expect(official.attributes()).toMatchObject({
-      href: 'https://item.taobao.com/item.htm?ft=t&id=1020501356342',
-      target: '_blank',
-      rel: 'noopener noreferrer',
-    })
-    expect(xianji.attributes()).toMatchObject({
-      href: 'https://item.taobao.com/item.htm?ft=t&id=1074695414484',
-      target: '_blank',
-      rel: 'noopener noreferrer',
-    })
-    expect(website.text()).toBe('官方网站')
-    expect(store.text()).toBe('淘宝店铺')
-    expect(official.text()).toBe('官方智沐店铺')
-    expect(xianji.text()).toBe('先楫定制店铺')
-    expect(xianji.attributes('disabled')).toBeUndefined()
-    expect(wrapper.text()).not.toContain('https://microkeenai.com/')
-    expect(wrapper.text()).not.toContain('item.taobao.com')
-    wrapper.unmount()
-  })
-
-  it('dismisses the store menu on outside clicks, store selection, and Escape', async () => {
-    const wrapper = mountApp()
-    const menu = wrapper.get('[data-testid="taobao-menu"]').element as HTMLDetailsElement
-    menu.open = true
-    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    expect(menu.open).toBe(false)
-    menu.open = true
-    await wrapper.get('[data-testid="official-store-link"]').trigger('click')
-    expect(menu.open).toBe(false)
-    menu.open = true
-    await wrapper.get('[data-testid="taobao-link"]').trigger('keydown', { key: 'Escape' })
-    expect(menu.open).toBe(false)
-    wrapper.unmount()
-  })
-
   it('checks for desktop updates when the application starts', () => {
     checkForUpdates.mockClear()
     const wrapper = mountApp()
@@ -243,7 +197,6 @@ describe('App version footer', () => {
     expect(source).toContain('.header-right .status-bar')
     expect(source).toMatch(/\.header-right \.status-bar\s*\{[^}]*max-width:\s*100%[^}]*flex-wrap:\s*wrap/s)
     expect(source).toMatch(/\.nav-tab\s*\{[^}]*white-space:\s*nowrap/s)
-    expect(source).toMatch(/@media \(max-width: 1120px\)[\s\S]*\.store-menu-panel\s*\{[^}]*position:\s*fixed[^}]*top:\s*46px[^}]*right:\s*8px/s)
   })
 
   it('does not mount route views or poll device state before the backend API is ready', async () => {
