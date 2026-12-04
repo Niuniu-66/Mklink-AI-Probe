@@ -100,3 +100,5 @@ RTT 和 SuperWatch 可以同时运行；J-Link 的访问在同一个会话内串
 - 在线烧录已在同一目标上实机验证：经共享后台提交 `connect/program/verify/reset/disconnect`
   任务成功，`DFS-3M.hex` 的 521,256 字节由上位机独立回读全部一致；复位后 RTT 启动日志正常。
 - MKLink 原有路径未修改行为；相关回归测试通过。J-Link 不支持的功能在入口处显式拒绝。
+- 同一进程同时连接多台 J-Link 受 pylink/SEGGER DLL 多会话限制；本轮按单台验证，
+  多台时请分窗口或分进程使用。
