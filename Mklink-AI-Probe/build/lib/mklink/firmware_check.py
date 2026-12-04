@@ -1,0 +1,1124 @@
+"""Probe firmware version check for MicroLink and HPMLink burners.
+
+纯函数 + dataclass 设计；CLI / FastAPI / GUI 共用。
+"""
+from __future__ import annotations
+
+
+from dataclasses import dataclass
+from datetime import datetime
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import ssl
+import tempfile
+import time
+from typing import Callable, Literal
+import os
+from urllib.error import URLError
+from urllib.request import Request, urlopen
+
+import certifi
+
+from mklink.desktop_install import probe_firmware_transfer
+
+# 固件文件名格式：MicroLink_V3.3.1.uf2 / HPMLink_V4.3.7.uf2
+_FIRMWARE_FILE_RE = re.compile(
+    r"^(?P<prefix>MicroLink|HPMLink)_"
+    r"(?P<version>V(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+))\.(?P<format>uf2|rbl)$"
+)
+FirmwareFamily = Literal["microlink", "hpmlink"]
+HPM_FIRMWARE_MARKER = re.compile(
+    r"(?im)^\s*HPM\s+Firmware\s+Build\s+Date\s*:"
+)
+
+# Firmware directory name (relative to repo/package root)
+FIRMWARE_DIR_NAME = "MK-Firmware"
+
+# Default environment variable for overriding firmware dir
+FIRMWARE_DIR_ENV = "MKLINK_FIRMWARE_DIR"
+
+# Serial command timeout (seconds) for cmd.get_version()
+DEFAULT_VERSION_TIMEOUT = 5.0
+
+# Status of CheckResult
+CheckStatus = Literal[
+    "ok", "upgrade_required", "revision_unknown", "no_firmware", "manifest_unavailable", "skipped"
+]
+UpgradeStatus = Literal[
+    "up_to_date",
+    "updated",
+    "copied_unverified",
+    "manual_required",
+    "no_probe_disk",
+    "no_firmware",
+    "downgrade_blocked",
+]
+
+
+@dataclass(frozen=True)
+class Version:
+    """SemVer-style version with V<major>.<minor>.<patch> string format."""
+    major: int
+    minor: int
+    patch: int
+
+    def __str__(self) -> str:
+        return f"V{self.major}.{self.minor}.{self.patch}"
+
+    def __lt__(self, other: "Version") -> bool:
+        return (self.major, self.minor, self.patch) < (
+            other.major, other.minor, other.patch
+        )
+
+    def __le__(self, other: "Version") -> bool:
+        return self == other or self < other
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Version):
+            return NotImplemented
+        return (self.major, self.minor, self.patch) == (
+            other.major, other.minor, other.patch
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.major, self.minor, self.patch))
+
+
+@dataclass
+class FirmwareInfo:
+    """A supported local UF2 or an entry from the online firmware channel."""
+    name: str
+    version: Version
+    model: str  # "V3" | "V4"
+    path: Path
+    family: FirmwareFamily = "microlink"
+    download_url: str | None = None
+    download_source: Literal["tencent", "github"] | None = None
+    download_urls: dict[str, str] | None = None
+    size: int | None = None
+    sha256: str | None = None
+    build_id: str | None = None
+    catalog_source: Literal["tencent", "github", "bundled", "local"] = "local"
+
+    @property
+    def version_str(self) -> str:
+        return str(self.version)
+
+    @property
+    def format(self) -> str:
+        return Path(self.name).suffix[1:]
+
+
+def parse_firmware_filename(name) -> FirmwareInfo | None:
+    """Parse a supported MicroLink/HPMLink UF2 filename.
+
+    Accepts str or Path; returns None for non-matching names.
+    """
+    raw = Path(name).name  # strip parent directories
+    m = _FIRMWARE_FILE_RE.match(raw)
+    if not m:
+        return None
+    major = int(m.group("major"))
+    minor = int(m.group("minor"))
+    patch = int(m.group("patch"))
+    family: FirmwareFamily = (
+        "hpmlink" if m.group("prefix") == "HPMLink" else "microlink"
+    )
+    if family == "hpmlink" and major != 4:
+        return None
+    if (m.group('format') == 'rbl') != (family == 'microlink' and major == 2):
+        return None
+    return FirmwareInfo(
+        name=raw,
+        version=Version(major, minor, patch),
+        model=f"V{major}",
+        path=Path(name),
+        family=family,
+    )
+
+
+def list_firmwares(root: Path) -> list[FirmwareInfo]:
+    """List supported UF2 files in `root`, sorted by version ascending.
+
+    Raises FileNotFoundError if `root` does not exist.
+    Files that don't match the pattern are silently skipped.
+    """
+    root = Path(root)
+    if not root.exists():
+        raise FileNotFoundError(f"Firmware directory not found: {root}")
+    if not root.is_dir():
+        raise FileNotFoundError(f"Not a directory: {root}")
+
+    result: list[FirmwareInfo] = []
+    for entry in root.iterdir():
+        info = parse_firmware_filename(entry)
+        if info is not None:
+            # A matching filename alone cannot authenticate a cached repair.
+            pinned = next((item for item in bundled_firmwares()
+                           if item.name == info.name), None)
+            if pinned is not None:
+                info.size, info.sha256, info.build_id = pinned.size, pinned.sha256, pinned.build_id
+            result.append(info)
+    result.sort(key=lambda f: f.version)
+    return result
+
+
+def _read_microkeen_readme(root: str | Path) -> str | None:
+    path = Path(root) / "readme.txt"
+    try:
+        return path.read_text(encoding="utf-8-sig", errors="replace")
+    except (OSError, UnicodeError):
+        return None
+
+
+def read_microkeen_version(root: str | Path) -> Version | None:
+    """Read the active probe version from a MICROKEEN ``readme.txt``.
+
+    The probe keeps a descending changelog in this file; the first semantic
+    version is the build currently installed on the drive.
+    """
+    text = _read_microkeen_readme(root)
+    if text is None:
+        return None
+    match = re.search(r"(?<![A-Za-z0-9])V(\d+)\.(\d+)\.(\d+)", text)
+    if not match:
+        return None
+    return Version(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+
+
+def probe_firmware_family(
+    root: str | Path, current: Version | None = None,
+) -> FirmwareFamily:
+    """Identify HPMLink from the firmware identity line in ``readme.txt``."""
+    if current is not None and current.major != 4:
+        return "microlink"
+    text = _read_microkeen_readme(root)
+    return "hpmlink" if text is not None and HPM_FIRMWARE_MARKER.search(text) else "microlink"
+
+
+def read_microkeen_build_id(root: str | Path) -> str | None:
+    """Read the compiler stamp exposed by the probe, independently of its version.
+
+    This identifies a published build; it is not a device image hash or an
+    attestation. Parse English C compiler months without depending on OS locale.
+    """
+    text = _read_microkeen_readme(root) or ""
+    match = re.search(
+        r"(?m)^\s*(?:HPM\s+)?Firmware\s+Build\s+Date\s*:\s*"
+        r"([A-Za-z]{3})\s+(\d{1,2})\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s*$", text,
+    )
+    if not match:
+        return None
+    try:
+        month, day, year, hour, minute, second = match.groups()
+        months = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()
+        return datetime(int(year), months.index(month) + 1, int(day), int(hour),
+                        int(minute), int(second)).isoformat()
+    except ValueError:
+        return None
+
+
+def _installed_build_matches(root: str | Path, info: FirmwareInfo) -> bool:
+    return bool(info.build_id and read_microkeen_version(root) == info.version
+                and probe_firmware_family(root, info.version) == info.family
+                and read_microkeen_build_id(root) == info.build_id)
+
+
+def _firmware_order(info: FirmwareInfo) -> tuple:
+    return (info.version, info.build_id or "")
+
+
+def _installed_is_newer(current: Version, build: str | None, candidate: FirmwareInfo) -> bool:
+    return current > candidate.version or (
+        current == candidate.version and bool(build and candidate.build_id and build > candidate.build_id)
+    )
+
+
+def _probe_disk():
+    from mklink.discovery import find_microkeen_disk
+
+    return find_microkeen_disk()
+
+
+def _find_bootloader_disk() -> str | None:
+    """Find a UF2 bootloader volume, whose label is not MICROKEEN."""
+    configured = os.environ.get("MKLINK_BOOTLOADER_DISK", "").strip()
+    candidates = [configured] if configured else []
+    if os.name == "nt":
+        import string
+
+        candidates.extend(f"{letter}:\\" for letter in string.ascii_uppercase)
+    else:
+        candidates.extend(("/media", "/run/media", "/Volumes"))
+    seen: set[str] = set()
+    for raw in candidates:
+        if not raw:
+            continue
+        root = str(raw).rstrip("\\/") + ("\\" if os.name == "nt" else "/")
+        key = root.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        path = Path(root)
+        if path.is_dir() and _looks_like_bootloader(path):
+            return root
+    return None
+
+
+FIRMWARE_MANIFEST_URLS = {
+    "tencent": "https://download.microkeenai.com/mklink/firmware/latest.json",
+    "github": "https://raw.githubusercontent.com/MicroKeen/Mklink-AI-Probe/firmware/latest.json",
+}
+FIRMWARE_MANIFEST_SCHEMA = "mklink-firmware-v1"
+# Old clients reject unknown filenames in latest.json. Never add V2 to it.
+V2_FIRMWARE_MANIFEST_URLS = {
+    source: url.replace('/latest.json', '/latest-v2.json')
+    for source, url in FIRMWARE_MANIFEST_URLS.items()
+}
+
+
+def _parse_manifest(payload: object) -> list[FirmwareInfo]:
+    """Validate the public manifest and return its firmware entries."""
+    if not isinstance(payload, dict) or payload.get("schema") != FIRMWARE_MANIFEST_SCHEMA:
+        raise ValueError("unsupported firmware manifest schema")
+    raw_entries = payload.get("firmwares")
+    if not isinstance(raw_entries, list):
+        raise ValueError("firmware manifest has no firmware list")
+    entries: list[FirmwareInfo] = []
+    seen: set[tuple[str, str]] = set()
+    for raw in raw_entries:
+        if not isinstance(raw, dict):
+            raise ValueError("invalid firmware manifest entry")
+        info = parse_firmware_filename(str(raw.get("name") or ""))
+        urls = raw.get("urls")
+        digest = str(raw.get("sha256") or "").lower()
+        size = raw.get("size")
+        if (
+            info is None
+            or raw.get("family") != info.family
+            or raw.get("model") != info.model
+            or raw.get("version") != info.version_str
+            or not isinstance(size, int)
+            or size <= 0
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or not isinstance(urls, dict)
+        ):
+            raise ValueError("invalid firmware manifest entry")
+        clean_urls = {
+            source: str(urls[source])
+            for source in ("tencent", "github")
+            if isinstance(urls.get(source), str)
+            and str(urls[source]).startswith("https://")
+        }
+        if not clean_urls:
+            raise ValueError("firmware manifest entry has no HTTPS download URL")
+        key = (info.family, info.model)
+        if key in seen:
+            raise ValueError("duplicate firmware family/model in manifest")
+        seen.add(key)
+        info.path = Path(info.name)
+        info.size = size
+        info.sha256 = digest
+        build_id = raw.get("build_id")
+        if build_id is not None:
+            if not isinstance(build_id, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", build_id):
+                raise ValueError("invalid firmware build identity")
+            datetime.fromisoformat(build_id)
+        info.build_id = build_id
+        info.download_urls = clean_urls
+        preferred = next(iter(clean_urls))
+        info.download_source = preferred
+        info.download_url = clean_urls[preferred]
+        entries.append(info)
+    return entries
+
+
+def _open_firmware_url(request: Request, *, timeout: float):
+    # A frozen macOS backend can run without the build machine's OpenSSL CA
+    # directory. Keep system roots and respect explicitly configured CA paths.
+    context = ssl.create_default_context()
+    if not (os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR")):
+        context.load_verify_locations(cafile=certifi.where())
+    return urlopen(request, timeout=timeout, context=context)
+
+
+def _remote_firmwares_from_source(
+    source: Literal["tencent", "github"], *, timeout: float = 8.0, v2: bool = False,
+) -> list[FirmwareInfo] | None:
+    """Fetch one provider's complete firmware manifest; fail softly."""
+    try:
+        request = Request(
+            (V2_FIRMWARE_MANIFEST_URLS if v2 else FIRMWARE_MANIFEST_URLS)[source],
+            headers={"Accept": "application/json", "User-Agent": "mklink-ai-probe",
+                     "Cache-Control": "no-cache", "Pragma": "no-cache"},
+        )
+        with _open_firmware_url(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        entries = _parse_manifest(payload)
+        if any((entry.model == 'V2') != v2 for entry in entries):
+            raise ValueError('Firmware model belongs to a different update channel')
+        return entries
+    except (OSError, URLError, ValueError, TypeError, json.JSONDecodeError):
+        return None
+
+
+def _remote_firmware_from_source(
+    model: str,
+    source: Literal["tencent", "github"],
+    *,
+    family: FirmwareFamily = "microlink",
+    timeout: float = 8.0,
+) -> FirmwareInfo | None:
+    """Find an exact family/model entry from one manifest provider."""
+    entries = (_remote_firmwares_from_source(source, timeout=timeout, v2=True)
+               if model == 'V2' else _remote_firmwares_from_source(source, timeout=timeout))
+    if entries is None:
+        return None
+    for info in entries:
+        if info.model == model and info.family == family:
+            if info.download_urls and source in info.download_urls:
+                info.download_source = source
+                info.download_url = info.download_urls[source]
+            return info
+    return None
+
+
+def _remote_firmware(
+    model: str,
+    *,
+    family: FirmwareFamily = "microlink",
+    timeout: float = 8.0,
+) -> FirmwareInfo | None:
+    """Resolve the newest published entry for this exact probe family/model."""
+    entries = _remote_firmwares(timeout=timeout, v2=True) if model == 'V2' else _remote_firmwares(timeout=timeout)
+    for candidate in entries or []:
+        if candidate.model == model and candidate.family == family:
+            return candidate
+    return None
+
+
+def _remote_firmwares(*, timeout: float = 8.0, v2: bool = False,
+                      include_bundled: bool = True) -> list[FirmwareInfo] | None:
+    """Use Tencent first; contact GitHub only when that index is unavailable."""
+    results = []
+    for source in ("tencent", "github"):
+        entries = (_remote_firmwares_from_source(source, timeout=timeout, v2=True)
+                   if v2 else _remote_firmwares_from_source(source, timeout=timeout))
+        results.append((source, entries))
+        if entries is not None:
+            break
+    pinned = ([item for item in bundled_firmwares() if (item.model == 'V2') == v2]
+              if include_bundled else [])
+    if all(entries is None for _, entries in results) and not pinned:
+        return None
+    latest = {}
+    for source, entries in [*results, ('bundled', pinned)]:
+        for info in entries or []:
+            key = (info.family, info.model)
+            previous = latest.get(key)
+            # A stale mirror must not mask a newer same-version repair build.
+            if previous is not None and _firmware_order(previous) >= _firmware_order(info):
+                continue
+            if info.download_urls and source in info.download_urls:
+                info.download_source = source
+                info.download_url = info.download_urls[source]
+            info.catalog_source = source
+            latest[key] = info
+    return list(latest.values())
+
+
+def bundled_firmwares() -> list[FirmwareInfo]:
+    """Pinned release metadata, not bundled probe images or device attestation."""
+    return _parse_manifest(json.loads(Path(__file__).with_name('firmware-catalog.json').read_text(encoding='utf-8')))
+
+
+def _materialize_firmware(info: FirmwareInfo) -> tuple[Path, bool, str]:
+    """Return a local UF2 path, ownership flag, and actual download source."""
+    if info.download_url:
+        handle, raw_path = tempfile.mkstemp(prefix="mklink-firmware-", suffix='.' + info.format)
+        os.close(handle)
+        destination = Path(raw_path)
+        preferred = info.download_source or "github"
+        downloads: list[tuple[str, str]] = []
+        for source in ("tencent", "github"):
+            url = (info.download_urls or {}).get(source)
+            if url and (source, url) not in downloads:
+                downloads.append((source, url))
+        if preferred in ("tencent", "github") and not downloads:
+            downloads.append((preferred, info.download_url))
+        attempted_sources: list[str] = []
+        last_error: Exception | None = None
+        index = 0
+        while index < len(downloads):
+            source, url = downloads[index]
+            index += 1
+            if source not in attempted_sources:
+                attempted_sources.append(source)
+            try:
+                request = Request(url, headers={"User-Agent": "mklink-ai-probe"})
+                with _open_firmware_url(request, timeout=30) as response, destination.open("wb") as output:
+                    shutil.copyfileobj(response, output, length=1024 * 1024)
+                _validate_downloaded_firmware(destination, info)
+                return destination, True, source
+            except Exception as error:
+                last_error = error
+                destination.unlink(missing_ok=True)
+        destination.unlink(missing_ok=True)
+        attempted = "、".join(attempted_sources)
+        raise OSError(f"固件下载失败（已尝试 {attempted}）") from last_error
+    _validate_downloaded_firmware(info.path, info)
+    return info.path, False, "local"
+
+
+def validate_uf2(path: str | Path) -> int:
+    """Validate UF2 framing and return its block count."""
+    path = Path(path)
+    size = path.stat().st_size
+    if size == 0 or size % 512:
+        raise ValueError("UF2 file size is not a non-zero multiple of 512 bytes")
+    expected_blocks = size // 512
+    with path.open("rb") as stream:
+        for index in range(expected_blocks):
+            block = stream.read(512)
+            if (
+                int.from_bytes(block[0:4], "little") != 0x0A324655
+                or int.from_bytes(block[4:8], "little") != 0x9E5D5157
+                or int.from_bytes(block[508:512], "little") != 0x0AB16F30
+            ):
+                raise ValueError(f"invalid UF2 magic in block {index}")
+            payload_size = int.from_bytes(block[16:20], "little")
+            block_number = int.from_bytes(block[20:24], "little")
+            total_blocks = int.from_bytes(block[24:28], "little")
+            if payload_size > 476 or block_number != index or total_blocks != expected_blocks:
+                raise ValueError(f"invalid UF2 metadata in block {index}")
+    return expected_blocks
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _validate_downloaded_firmware(path: Path, info: FirmwareInfo) -> None:
+    if info.size is not None and path.stat().st_size != info.size:
+        raise ValueError("downloaded firmware size does not match manifest")
+    if info.sha256 is not None and _file_sha256(path) != info.sha256:
+        raise ValueError("downloaded firmware SHA-256 does not match manifest")
+    if info.format == 'rbl':
+        from mklink.rbl import validate_rbl
+        validate_rbl(path, version=info.version_str)
+    elif info.size is not None or info.sha256 is not None:
+        validate_uf2(path)
+
+
+def latest_firmware(
+    model: str,
+    firmware_root: Path,
+    *,
+    family: FirmwareFamily = "microlink",
+) -> FirmwareInfo | None:
+    """Resolve the latest distributable firmware for a validated probe model."""
+    if family == "hpmlink" and model != "V4":
+        return None
+    remote = _remote_firmware(model, family=family)
+    try:
+        local = [
+            item for item in list_firmwares(firmware_root)
+            if item.model == model and item.family == family
+        ]
+    except (FileNotFoundError, NotADirectoryError, OSError):
+        local = []
+    candidates = ([remote] if remote is not None else []) + local
+    return max(candidates, key=_firmware_order) if candidates else None
+
+
+def _looks_like_bootloader(root: str | Path) -> bool:
+    path = Path(root)
+    return any((path / marker).is_file() for marker in ("INFO_UF2.TXT", "INDEX.HTM", "CURRENT.UF2"))
+
+
+def _wait_for_bootloader_drive(previous: str | None, timeout: float, finder=None) -> str | None:
+    deadline = time.monotonic() + timeout
+    disappeared = False
+    while time.monotonic() < deadline:
+        current = (finder or _find_bootloader_disk)()
+        if finder is not None and current and Path(current).is_dir():
+            # The shared finder has already checked the dedicated UF2 label,
+            # mount and candidate uniqueness. Legacy CHERRYUF2 may omit markers.
+            return current
+        if current is None or (previous and current.rstrip("\\/").casefold() != previous.rstrip("\\/").casefold() and not Path(current).exists()):
+            disappeared = True
+        elif current and Path(current).is_dir() and (disappeared or _looks_like_bootloader(current)):
+            if _looks_like_bootloader(current):
+                return current
+        time.sleep(0.15)
+    return None
+
+
+def upgrade_probe_firmware(
+    device: object | None,
+    firmware_root: Path,
+    *,
+    confirm: bool = False,
+    bootloader_timeout: float = 20.0,
+    verify_timeout: float = 20.0,
+    disk_reader=None,
+    bootloader_finder=None,
+) -> dict:
+    """Upgrade a connected probe through its UF2 bootloader drive."""
+    if confirm is not True:
+        raise ValueError("firmware upgrade requires confirm=True")
+    with probe_firmware_transfer():
+        return _upgrade_confirmed(device, firmware_root, bootloader_timeout, verify_timeout,
+                                  disk_reader, bootloader_finder)
+
+
+def _upgrade_confirmed(device, firmware_root, bootloader_timeout, verify_timeout,
+                       disk_reader, bootloader_finder):
+    disk_reader = disk_reader or _probe_disk
+    try:
+        disk = disk_reader()
+    except (OSError, RuntimeError):
+        disk = None
+    if not disk:
+        return {"status": "no_probe_disk", "message": "未找到 MICROKEEN U 盘"}
+    current = read_microkeen_version(disk)
+    if current is None:
+        return {"status": "manual_required", "message": "无法从 U 盘 readme.txt 读取当前固件版本", "disk": disk}
+    family = probe_firmware_family(disk, current)
+    candidate = latest_firmware(
+        f"V{current.major}", firmware_root, family=family,
+    )
+    if candidate is None:
+        return {
+            "status": "no_firmware",
+            "message": (
+                "在线固件通道暂不可用，或尚未发布 "
+                f"{family} V{current.major} 固件"
+            ),
+            "current_version": str(current),
+            "model": f"V{current.major}",
+            "family": family,
+        }
+    current_build = read_microkeen_build_id(disk)
+    if _installed_is_newer(current, current_build, candidate):
+        return {"status": "downgrade_blocked", "current_version": str(current),
+                "latest_version": candidate.version_str, "firmware": candidate.name,
+                "message": "当前固件版本或构建日期更新，已阻止降级。"}
+    if _installed_build_matches(disk, candidate):
+        return {"status": "up_to_date", "current_version": str(current), "latest_version": candidate.version_str,
+                "firmware": candidate.name, "catalog_source": candidate.catalog_source}
+    manual_details = {
+        "current_version": str(current),
+        "latest_version": candidate.version_str,
+        "firmware": candidate.name,
+        "model": candidate.model,
+        "family": candidate.family,
+        "download_available": True,
+        "current_build_id": current_build,
+        "build_id": candidate.build_id,
+        "sha256": candidate.sha256,
+    }
+    if candidate.format == 'rbl':
+        manual_details['format'] = 'rbl'
+        return _upgrade_rbl(device, candidate, current, disk, disk_reader, verify_timeout, manual_details)
+    enter = getattr(device, "enter_bootloader", None)
+    if not callable(enter):
+        return {
+            "status": "manual_required",
+            "message": "未连接调试会话，请按住升级键进入 Bootloader 后复制该 UF2 文件",
+            **manual_details,
+        }
+    try:
+        source, temporary, download_source = _materialize_firmware(candidate)
+    except (OSError, ValueError) as error:
+        return {
+            "status": "manual_required",
+            "message": str(error),
+            **manual_details,
+        }
+    try:
+        try:
+            enter()
+        except Exception:
+            return {'status': 'manual_required', 'message': '此下载器暂不能自动进入升级模式，请下载固件后按键进入 Bootloader。', **manual_details}
+        try:
+            boot_disk = _wait_for_bootloader_drive(disk, bootloader_timeout, bootloader_finder)
+        except (OSError, RuntimeError):
+            boot_disk = None
+        if not boot_disk:
+            return {
+                "status": "manual_required",
+                "message": "未找到唯一新出现的 CHERRYUF2 升级盘；请断开其他升级盘，或按住升级键后手动选择升级盘复制固件。",
+                **manual_details,
+            }
+        # Recheck identity immediately before writing; never follow a reused letter.
+        if bootloader_finder is not None:
+            try:
+                verified_boot_disk = bootloader_finder()
+            except (OSError, RuntimeError):
+                verified_boot_disk = None
+            if verified_boot_disk != boot_disk:
+                return {'status': 'manual_required', 'message': '升级 U 盘已变化，请下载固件后手动升级。', **manual_details}
+        target = Path(boot_disk) / candidate.name
+        try:
+            shutil.copyfile(source, target)
+        except OSError:
+            return {'status': 'copied_unverified', 'message': '固件复制未确认完成，请检查升级 U 盘和下载器状态；不要重复点击自动升级。', **manual_details}
+        deadline = time.monotonic() + verify_timeout
+        verified = None
+        while time.monotonic() < deadline:
+            active = None
+            try:
+                active = disk_reader()
+            except (OSError, RuntimeError):
+                active = None
+            if active:
+                version = read_microkeen_version(active)
+                if version is not None:
+                    verified = version
+                    if _installed_build_matches(active, candidate):
+                        return {
+                            "status": "updated",
+                            "current_version": str(current),
+                            "latest_version": candidate.version_str,
+                            "verified_version": str(version),
+                            "firmware": candidate.name,
+                            "family": candidate.family,
+                            "source": download_source,
+                            "build_id": candidate.build_id,
+                            "verified_build_id": read_microkeen_build_id(active),
+                        }
+            time.sleep(0.25)
+        return {
+            "status": "copied_unverified",
+            "current_version": str(current),
+            "latest_version": candidate.version_str,
+            "verified_version": str(verified) if verified else None,
+            "firmware": candidate.name,
+            "message": "固件已复制，但尚未确认原下载器运行目标构建；相同版本号不能证明升级成功，请检查后再操作。",
+            "model": candidate.model,
+            "family": candidate.family,
+            "download_available": True,
+            "source": download_source,
+        }
+    finally:
+        if temporary:
+            source.unlink(missing_ok=True)
+
+
+def _upgrade_rbl(device, candidate, current, disk, disk_reader, timeout, details):
+    """The running V2 MSC receiver commits RBL and reboots on transfer completion."""
+    copy = getattr(device, 'copy_rbl', None)
+    if not callable(copy):
+        return {'status': 'manual_required', **details,
+                'message': 'V2 请将 RBL 复制到该下载器的 MICROKEEN 盘，等待自动升级；无需进入 UF2 模式。'}
+    try:
+        source, temporary, provider = _materialize_firmware(candidate)
+    except (OSError, ValueError) as error:
+        return {'status': 'manual_required', **details, 'message': str(error)}
+    try:
+        # The selected shared backend rechecks identity and holds resource
+        # admission for the entire copy. A failed write is never repeated.
+        try:
+            copy(source, candidate.name, disk)
+        except (OSError, RuntimeError) as error:
+            return {'status': 'copied_unverified', **details,
+                    'message': f'RBL 升级未确认：{error}。请检查下载器状态，不要自动重试。'}
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            active = None
+            try:
+                active = disk_reader()
+                verified = read_microkeen_version(active) if active else None
+            except (OSError, RuntimeError):
+                verified = None
+            # Exact expected version on the original USB identity, not merely
+            # successful file copying or a newer unrelated build.
+            if active and _installed_build_matches(active, candidate):
+                return {'status': 'updated', **details, 'verified_version': str(verified),
+                        'verified_build_id': read_microkeen_build_id(active), 'source': provider}
+            time.sleep(.25)
+        return {'status': 'copied_unverified', **details, 'source': provider,
+                'message': 'RBL 已复制，但尚未确认原下载器运行新版本；请检查状态，不要自动重试。'}
+    finally:
+        if temporary:
+            source.unlink(missing_ok=True)
+
+
+def find_min_version(firmwares: list[FirmwareInfo]) -> Version | None:
+    """Return the lowest version among firmwares, or None if empty."""
+    if not firmwares:
+        return None
+    return min(f.version for f in firmwares)
+
+
+def find_recommended_uf2(
+    firmwares: list[FirmwareInfo], current: Version | None
+) -> FirmwareInfo | None:
+    """Recommend the highest-version firmware with the same major version as `current`.
+
+    Returns None if current is None or no firmware shares current.major.
+    """
+    if current is None or not firmwares:
+        return None
+    same_major = [f for f in firmwares if f.version.major == current.major]
+    if not same_major:
+        return None
+    return max(same_major, key=_firmware_order)
+
+
+def _resolve_firmware_root() -> Path:
+    """Resolve the MK-Firmware directory.
+
+    Priority:
+      1. MKLINK_FIRMWARE_DIR env var
+      2. <cwd>/MK-Firmware
+      3. <package_parent>/MK-Firmware  (i.e., one level above mklink/ in the installed package)
+
+    Returns the first path that exists; if none exist, returns the env-var path
+    (or cwd path) so the caller can decide how to handle the missing case.
+    """
+    # 1. env var
+    env_path = os.environ.get(FIRMWARE_DIR_ENV)
+    if env_path:
+        candidate = Path(env_path)
+        if candidate.exists():
+            return candidate
+        # env-set but missing → still return it; caller handles FileNotFoundError
+        return candidate
+
+    # 2. cwd
+    cwd_candidate = Path.cwd() / FIRMWARE_DIR_NAME
+    if cwd_candidate.exists():
+        return cwd_candidate
+
+    # 3. package parent (one level above the mklink/ package)
+    pkg_parent = _PACKAGE_PARENT_OVERRIDE if _PACKAGE_PARENT_OVERRIDE is not None else Path(__file__).resolve().parent.parent
+    pkg_candidate = pkg_parent / FIRMWARE_DIR_NAME
+    return pkg_candidate  # may not exist; caller handles
+
+
+# Test seam: lets tests inject a different package parent.
+_PACKAGE_PARENT_OVERRIDE: Path | None = None
+
+
+def read_bridge_version(bridge: object, *, timeout: float = DEFAULT_VERSION_TIMEOUT) -> Version | None:
+    """Read and parse the probe version from an already connected bridge."""
+    resp = bridge.send_command("cmd.get_version()", timeout=timeout)
+    return parse_probe_version(resp)
+
+
+def parse_probe_version(resp: str) -> Version | None:
+    """Parse a response already obtained through the caller's bridge admission."""
+    # Reuse the existing CLI parser (single source of truth for the format)
+    from mklink.cli import _parse_version_response
+    current_str, _ = _parse_version_response(resp)
+    if not current_str:
+        return None
+    # Re-parse into Version using the firmware file regex (same shape)
+    m = _FIRMWARE_FILE_RE.match(f"MicroLink_{current_str}.uf2")
+    if not m:
+        return None
+    return Version(
+        int(m.group("major")),
+        int(m.group("minor")),
+        int(m.group("patch")),
+    )
+
+
+def cached_probe_version(bridge) -> Version | None:
+    """Read the ordered handshake response, without issuing another command."""
+    from mklink.capture_clock import firmware_lines
+    response = getattr(bridge, '_firmware_version_response', None)
+    if isinstance(response, str):
+        return parse_probe_version(response)
+    # Older transport adapters may expose only a set of capabilities. A set
+    # loses changelog order, so never choose its min/max version as installed.
+    versions = [line for line in firmware_lines(bridge) if re.fullmatch(r'V\d+\.\d+\.\d+', line)]
+    return parse_probe_version(versions[0]) if len(versions) == 1 else None
+
+
+def read_device_version(port: str, *, timeout: float = DEFAULT_VERSION_TIMEOUT) -> Version | None:
+    """Read probe firmware version via cmd.get_version().
+
+    Returns the parsed Version, or None if the response cannot be parsed.
+    Raises (TimeoutError, ConnectionError, etc.) on serial errors — caller
+    decides how to recover.
+    """
+    from mklink.bridge import MKLinkSerialBridge
+
+    bridge = MKLinkSerialBridge(port)
+    try:
+        if not bridge.connect():
+            raise ConnectionError("Unable to connect to MKLink CDC port")
+        return read_bridge_version(bridge, timeout=timeout)
+    finally:
+        bridge.close()
+
+
+# Late-bound import: bridge is only needed when read_device_version is called.
+# This avoids forcing pyserial import on every module load.
+def __getattr__(name: str):
+    if name == "MKLinkSerialBridge":
+        from mklink.bridge import MKLinkSerialBridge
+        return MKLinkSerialBridge
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+@dataclass
+class CheckResult:
+    """Outcome of probe firmware check. See CheckStatus for possible values."""
+    status: CheckStatus
+    current_version: Version | None
+    min_required_version: Version | None
+    recommended_uf2: FirmwareInfo | None
+    all_uf2s: list[FirmwareInfo]
+    firmware_dir: Path | None
+    instructions: str
+    current_build_id: str | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            "status": self.status,
+            "current_version": str(self.current_version) if self.current_version else None,
+            "min_required_version": str(self.min_required_version) if self.min_required_version else None,
+            "recommended_uf2": _firmware_to_dict(self.recommended_uf2) if self.recommended_uf2 else None,
+            "all_uf2s": [_firmware_to_dict(f) for f in self.all_uf2s],
+            "firmware_dir": str(self.firmware_dir) if self.firmware_dir else None,
+            "instructions": self.instructions,
+            "current_build_id": self.current_build_id,
+            "installed_newer": bool(self.current_version and self.recommended_uf2 and
+                                    _installed_is_newer(self.current_version, self.current_build_id, self.recommended_uf2)),
+        }
+
+
+def _firmware_to_dict(f: FirmwareInfo) -> dict:
+    return {
+        "name": f.name,
+        "version": f.version_str,
+        "model": f.model,
+        "family": f.family,
+        "path": str(f.path),
+        "source": f.download_source or "local",
+        "catalog_source": f.catalog_source,
+        "format": f.format,
+        "build_id": f.build_id,
+        "sha256": f.sha256,
+        "size": f.size,
+    }
+
+
+# Button locations per probe model (V3: between two "eyes"; V4: side toggle)
+_BUTTON_HINT = {
+    "V3": "按住 V3 探针上**两个眼睛中间**的按钮",
+    "V4": "按住 V4 探针**侧边拨轮**按钮",
+}
+
+
+def build_instructions(result: CheckResult) -> str:
+    """Build the user-facing multi-line instructions text.
+
+    Used by both CLI (printed as [WARN] block) and GUI (rendered in modal).
+    """
+    if result.current_version and result.current_version.major == 2:
+        name = result.recommended_uf2.name if result.recommended_uf2 else '匹配 V2 的 RBL 固件'
+        return (f'[WARN] V2 固件需要升级：将 {name} 复制到当前下载器的 MICROKEEN 盘根目录，'
+                '等待下载器自动升级并重新出现；不要拔掉 USB，无需进入 UF2 模式。')
+    lines: list[str] = []
+    lines.append("[WARN] 探针固件需要升级，请按以下步骤操作：")
+    lines.append("")
+
+    # 1. Determine button hint based on what we know about the probe model
+    model: str | None = None
+    if result.current_version is not None:
+        model = f"V{result.current_version.major}"
+    if model and model in _BUTTON_HINT:
+        lines.append(f"  1. {_BUTTON_HINT[model]}，再插上 USB 上电")
+    else:
+        # unknown model — explain both
+        lines.append("  1. 按住探针的升级按钮不放：")
+        lines.append(f"     - V3 探针：{_BUTTON_HINT['V3']}")
+        lines.append(f"     - V4 探针：{_BUTTON_HINT['V4']}")
+        lines.append("     然后插上 USB 上电")
+    lines.append("  2. 此时电脑会弹出一个 MICROKEEN U 盘")
+    lines.append("  3. 将以下固件文件拷贝到该 U 盘根目录：")
+
+    # 2. Tell the user which UF2 to use
+    if result.recommended_uf2 is not None:
+        lines.append(f"     - {result.recommended_uf2.name}")
+    elif result.current_version is not None and not result.recommended_uf2:
+        # current known but no same-major firmware
+        lines.append(
+            f"     - （无 V{result.current_version.major} 同型号固件，"
+            "请检查在线固件通道或联系维护者）"
+        )
+    else:
+        for f in result.all_uf2s:
+            lines.append(f"     - {f.path}")
+    lines.append("  4. 拷贝完成后拔下 USB，重新插上即可使用新固件")
+    lines.append("")
+    if result.current_version is not None and result.min_required_version is not None:
+        lines.append(
+            f"  [诊断] 当前 {result.current_version}，"
+            f"最低要求 {result.min_required_version}"
+        )
+    return "\n".join(lines)
+
+
+def check_probe_firmware(
+    port: str | None, firmware_root: Path, *,
+    version_reader: Callable[[str], Version | None] | None = None,
+    disk_reader=None,
+) -> CheckResult:
+    """Top-level check: list firmwares, read device version, decide status.
+
+    Failure-soft: never raises. Any error → returns a CheckResult with
+    a non-'ok' status. UI/CLI can inspect `status` and act accordingly.
+    """
+    # Step 1: resolve the independent online channel, with a local development
+    # fallback. Installed builds intentionally do not carry MK-Firmware/.
+    remote_available = True
+    disk = (disk_reader or _probe_disk)()
+    disk_version = read_microkeen_version(disk) if disk else None
+    firmwares = _remote_firmwares(v2=True) if disk_version and disk_version.major == 2 else _remote_firmwares()
+    try:
+        local_firmwares = list_firmwares(firmware_root)
+    except (FileNotFoundError, NotADirectoryError, OSError):
+        local_firmwares = []
+    if firmwares is None:
+        remote_available = False
+        firmwares = local_firmwares
+    else:
+        remote_versions = {
+            (item.family, item.model, item.version) for item in firmwares
+        }
+        firmwares.extend(
+            item for item in local_firmwares
+            if (item.family, item.model, item.version) not in remote_versions
+        )
+    if not firmwares:
+        status: CheckStatus = (
+            "no_firmware" if remote_available else "manifest_unavailable"
+        )
+        return CheckResult(
+            status=status,
+            current_version=None,
+            min_required_version=None,
+            recommended_uf2=None,
+            all_uf2s=[],
+            firmware_dir=None if remote_available else Path(firmware_root),
+            instructions=(
+                "在线固件索引中没有可用固件"
+                if remote_available
+                else "无法连接腾讯云/GitHub 固件通道，且没有本地备用固件"
+            ),
+        )
+
+    # Step 2: prefer the version stamped in the mounted probe drive.  This is
+    # available even when an older firmware cannot answer cmd.get_version().
+    current: Version | None = None
+    if disk:
+        current = disk_version
+    family = probe_firmware_family(disk, current) if disk else "microlink"
+    all_firmwares = firmwares
+    firmwares = [item for item in all_firmwares if item.family == family]
+    if not firmwares:
+        return CheckResult(
+            status="no_firmware",
+            current_version=current,
+            min_required_version=None,
+            recommended_uf2=None,
+            all_uf2s=[],
+            firmware_dir=None if remote_available else Path(firmware_root),
+            instructions=f"在线固件通道尚未发布 {family} 固件",
+        )
+
+    min_version = find_min_version(firmwares)
+    assert min_version is not None
+    if current is None:
+        if port is None:
+            return CheckResult(
+                status="skipped",
+                current_version=None,
+                min_required_version=min_version,
+                recommended_uf2=None,
+                all_uf2s=firmwares,
+                firmware_dir=None if remote_available else Path(firmware_root),
+                instructions="",
+            )
+        try:
+            current = (version_reader or read_device_version)(port)
+            if current and current.major == 2:
+                extra = _remote_firmwares(v2=True)
+                if extra:
+                    all_firmwares.extend(extra)
+                    firmwares.extend(item for item in extra if item.family == family)
+            resolved_family = (
+                probe_firmware_family(disk, current) if disk else "microlink"
+            )
+            if resolved_family != family:
+                family = resolved_family
+                firmwares = [
+                    item for item in all_firmwares if item.family == family
+                ]
+                if not firmwares:
+                    return CheckResult(
+                        status="no_firmware",
+                        current_version=current,
+                        min_required_version=None,
+                        recommended_uf2=None,
+                        all_uf2s=[],
+                        firmware_dir=None if remote_available else Path(firmware_root),
+                        instructions=f"在线固件通道尚未发布 {family} 固件",
+                    )
+                min_version = find_min_version(firmwares)
+                assert min_version is not None
+        except TimeoutError:
+            current = None
+        except Exception:
+            return CheckResult(
+                status="skipped",
+                current_version=None,
+                min_required_version=min_version,
+                recommended_uf2=None,
+                all_uf2s=firmwares,
+                firmware_dir=None if remote_available else Path(firmware_root),
+                instructions="",
+            )
+
+    # Step 3: compare against the newest firmware for the exact hardware model.
+    recommended = find_recommended_uf2(firmwares, current)
+    required = recommended.version if recommended is not None else min_version
+    requires_upgrade = (current is None) or (
+        recommended is not None and current < recommended.version
+    )
+    status = "upgrade_required" if requires_upgrade else "ok"
+    current_build = read_microkeen_build_id(disk) if disk else None
+    if recommended is not None and current == recommended.version:
+        if not current_build or not recommended.build_id:
+            status = "revision_unknown"
+        elif current_build < recommended.build_id:
+            status = "upgrade_required"
+
+    result = CheckResult(
+        status=status,
+        current_version=current,
+        min_required_version=required,
+        recommended_uf2=recommended,
+        all_uf2s=firmwares,
+        firmware_dir=None if remote_available else Path(firmware_root),
+        instructions="",
+        current_build_id=current_build,
+    )
+    if status == "upgrade_required":
+        result.instructions = build_instructions(result)
+    elif status == "revision_unknown":
+        result.instructions = "版本号相同，但无法确认已安装的修订；可以重新安装该版本的最新修复包。"
+    return result

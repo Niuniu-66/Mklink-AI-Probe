@@ -282,3 +282,21 @@ def test_routing_selects_jlink_backend_for_hpm_and_strips_prefix_for_pyocd():
             frequency=1_000_000,
             reset_mode="power-cycle",
         )
+
+
+def test_rtt_start_waits_for_asynchronous_channel_table():
+    from mklink.jlink.rtt import JLinkRTTSession
+
+    bridge, transport = make_bridge()
+    calls = []
+
+    def up_channels():
+        calls.append(1)
+        return 0 if len(calls) < 3 else 3
+
+    transport.rtt_up_channels = up_channels
+    session = JLinkRTTSession(bridge, channel=0, channels=[0])
+    result = session.start("0x0127F000")
+    assert result["control_block_addr"] == "0x0127F000"
+    assert result["up_buffer_count"] == 3
+    assert len(calls) == 3

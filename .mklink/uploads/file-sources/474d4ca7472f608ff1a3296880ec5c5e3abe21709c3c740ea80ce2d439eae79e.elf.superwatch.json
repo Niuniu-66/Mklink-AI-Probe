@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "selected": [
+    "s_data_bitrate",
+    "Sync0WdCounter"
+  ],
+  "peripherals": null,
+  "sampling_disabled": [],
+  "pins": [],
+  "snapshot": null,
+  "workspace": {
+    "version": 2,
+    "defaultGroup": "main",
+    "groups": [
+      {
+        "id": "main",
+        "name": "默认分组",
+        "collapsed": false,
+        "height": 240
+      }
+    ],
+    "panes": [
+      {
+        "id": "main",
+        "name": "默认分组",
+        "collapsed": false,
+        "height": 240
+      }
+    ],
+    "signals": {}
+  },
+  "viewer": {
+    "bufferPoints": 50000,
+    "interval": 0.001,
+    "channels": [
+      {
+        "name": "s_data_bitrate",
+        "color": "#c96442",
+        "format": "auto",
+        "precision": 2,
+        "yOffset": 0,
+        "yZoom": 1,
+        "yAutoRange": true,
+        "yMin": null,
+        "yMax": null,
+        "thresholds": null
+      },
+      {
+        "name": "Sync0WdCounter",
+        "color": "#3898ec",
+        "format": "auto",
+        "precision": 2,
+        "yOffset": 0,
+        "yMin": null,
+        "yMax": null,
+        "thresholds": null
+      }
+    ],
+    "globalYView": {
+      "zoom": 1,
+      "offset": 0,
+      "autoRange": true,
+      "manualMin": null,
+      "manualMax": null
+    },
+    "triggerSettings": {
+      "source": "",
+      "edge": "rising",
+      "level": 0,
+      "mode": "auto",
+      "preTrigger": 1000
+    },
+    "timeSpan": 24.9995,
+    "watchColumns": {
+      "name": {
+        "width": 124,
+        "visible": true
+      },
+      "type": {
+        "width": 72,
+        "visible": true
+      },
+      "value": {
+        "width": 200,
+        "visible": true
+      },
+      "y": {
+        "width": 178,
+        "visible": true
+      },
+      "unit": {
+        "width": 56,
+        "visible": true
+      }
+    }
+  },
+  "layout": {
+    "panelWidth": 340,
+    "source": "variables",
+    "hidden": []
+  }
+}

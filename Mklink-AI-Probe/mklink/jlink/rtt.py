@@ -37,9 +37,19 @@ class JLinkRTTSession:
             raise ValueError("RTT control block address is invalid")
         transport = self._bridge.transport
         transport.rtt_start(address)
-        up = transport.rtt_up_channels()
-        if up <= 0:
-            raise RuntimeError("J-Link 未在目标中找到 RTT 控制块")
+        # J-Link parses the control block asynchronously in its background
+        # reader.  The channel table is commonly still empty immediately after
+        # START, so poll briefly instead of declaring the block missing.
+        deadline = time.monotonic() + 2.0
+        up = 0
+        while True:
+            up = transport.rtt_up_channels()
+            if up > 0:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("J-Link 未在目标中找到 RTT 控制块")
+            time.sleep(min(0.05, remaining))
         self._running = True
         return {
             "control_block_addr": f"0x{address:08X}",

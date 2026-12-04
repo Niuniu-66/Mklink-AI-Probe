@@ -1,0 +1,5 @@
+{
+  "swd_clock": "10000000",
+  "jtag_clock": "10000000",
+  "clock_interface": "JTAG"
+}
